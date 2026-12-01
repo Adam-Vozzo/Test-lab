@@ -141,7 +141,7 @@ function pathTo(map,start,target){
 }
 export function mount(host,api){
   const surface=createSurface(host,{label:'Undercrypt. Tap a floor tile to walk a musical route. Arrow keys move one tile. Play explores automatically. The rune glyphs audition encounter phrases.'});
-  const c=surface.ctx,held=new Map(),log=[],trail=[];
+  const c=surface.ctx,held=new Map(),log=[],trail=[],score=[];
   let floor=1,world=generate(floor),player=world.start,route=[],cleared=new Set(),crystals=0,vitality=3,selected='.',nextMove=0,clock=0,lastMidi=api.quantize(0);
   const print=makeFont(),visited=new Set();
   let vault=vaultBackdrop(floor),portrait='.',portraitUntil=0,encounterAt=-10,footsteps=0;
@@ -179,6 +179,7 @@ export function mount(host,api){
       const midi=api.quantize(tonic+interval+(walking?tread:0),walking?-1:patch.octave);
       const opts={...tone,cutoff:cutoff*tone.cutoff,attack:voice.attack*tone.attack,decay:voice.decay*tone.decay,
         sustain:voice.sustain*tone.sustain,release:voice.release*tone.release,velocity:walking?.94:.86-i*.10};
+      score.push({when:when+i*duration,midi,glyph});if(score.length>96)score.shift();
       if(i===0){lastMidi=midi;if(id){api.noteOn(id,midi,opts);return;}}
       api.audio.pulse('crypt-'+glyph+'-'+i,midi,opts,when+i*duration,duration*(walking?1.15:.85));
     });
@@ -263,6 +264,13 @@ export function mount(host,api){
       c.globalAlpha=1;
       c.fillStyle=wall?'#192c3b':remembered?'#15252e':'#111828';
       c.fillRect(Math.round(left),Math.round(top),Math.round(left+cell)-Math.round(left),Math.round(top+rowHeight)-Math.round(top));
+      if(wall){
+        // Masonry relief: a lit cap along the top of each block and a dark face where the wall drops to the floor.
+        const cw=Math.round(left+cell)-Math.round(left),unit=Math.max(1,tileScale);
+        c.fillStyle=remembered?'#35566e':'#22384a';c.fillRect(Math.round(left),Math.round(top),cw,unit);
+        if(world.map[i+cols]&&world.map[i+cols]!=='#'&&world.map[i+cols]!==' '){c.fillStyle='#070d16';c.fillRect(Math.round(left),Math.round(top+rowHeight)-unit*2,cw,unit*2);}
+        if((x+y*3)%4===0){c.fillStyle='#0f1c28';c.fillRect(Math.round(left+cell*.5),Math.round(top)+unit,unit,Math.round(rowHeight)-unit*2);}
+      }else if((x+y)%2===0){c.fillStyle='rgba(255,255,255,.025)';c.fillRect(Math.round(left),Math.round(top),Math.ceil(cell),Math.ceil(rowHeight));}
       if(near>0){
         c.globalAlpha=near*.75;c.fillStyle='#805638';
         c.fillRect(Math.round(left),Math.round(top),Math.ceil(cell),Math.ceil(rowHeight));
@@ -297,6 +305,24 @@ export function mount(host,api){
     }
     c.globalAlpha=1;
     print(c,'TAP TO WALK / ARROW KEYS',g.x+2,g.y+rows*rowHeight+5,1,'#aaaaaa');
+    // The crypt's score: every note the dungeon has sounded scrolls past as a pixel piano roll.
+    {const top=g.y+rows*rowHeight+24,bottom=h-12,x0=g.x+2,x1=(w>=h*.94?w*.71:w)-g.x-2,height=bottom-top;
+      if(height>56&&x1-x0>200){
+        const now=api.audio.snapshot().time,low=api.quantize(0,-1),span=38,gutter=30,rollX=x0+gutter,rollW=x1-rollX-4,seconds=9,unit=Math.max(2,Math.floor((height-16)/span));
+        c.fillStyle='#183c78';c.fillRect(x0,top,x1-x0,12);print(c,'SCORE',x0+4,top+2,1,'#ffffff');const count='NOTES '+String(score.length).padStart(2,'0');print(c,count,x1-count.length*6-4,top+2,1,'#99ffff');
+        c.fillStyle='#0b1220';c.fillRect(x0,top+12,x1-x0,height-12);
+        const rowY=midi=>Math.round(bottom-4-(Math.max(0,Math.min(span,midi-low)))*((height-22)/span));
+        // Octave rules and their note names.
+        for(let o=0;o<=3;o++){const midi=low+o*12,y=rowY(midi);c.fillStyle='#1c2c44';for(let x=rollX;x<rollX+rollW;x+=4)c.fillRect(x,y,2,1);const name=api.noteName(midi).replace('♯','#').replace('♭','b');print(c,name,x0+3,y-3,1,'#5577aa');}
+        for(const e of score){const age=now-e.when;if(age>seconds)continue;const x=Math.round(rollX+rollW*(1-Math.max(0,age)/seconds)-(age<0?0:0)),y=rowY(e.midi),sounded=age>=0,fresh=sounded?Math.max(0,1-age*2.5):0;
+          if(!sounded){c.fillStyle='#33415c';c.fillRect(Math.min(rollX+rollW-3,x),y-1,3,unit+1);continue;}
+          c.globalAlpha=.35+.65*(1-age/seconds);c.fillStyle=palette[e.glyph]||'#aaaaaa';c.fillRect(x-7,y-1,8,unit+1);c.fillStyle='#ffffff';c.globalAlpha=fresh;c.fillRect(x-1,y-2,3,unit+3);c.globalAlpha=1;}
+        // Play head.
+        c.fillStyle='#ffff63';c.fillRect(rollX+rollW,top+13,1,height-14);
+      }
+    }
+    // Tube raster over the whole terminal.
+    c.fillStyle='rgba(0,0,0,.16)';for(let y=23;y<h;y+=3)c.fillRect(0,y,w,1);
     const left=p.x+4,sw=p.w-8,top=Math.max(25,p.y);
     const stat='♦ '+String(crystals).padStart(2,'0')+'  '+'♥'.repeat(vitality);
     print(c,stat,left,top+2,1,'#ffff63');
