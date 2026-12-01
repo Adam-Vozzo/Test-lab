@@ -1,18 +1,19 @@
 import * as THREE from '../vendor/three.module.min.js';
 import {TAU,clamp,lerp,rgba,createSurface,bindPointers,label,line} from './kit.js';
+import {crystalGeometry,drawCrystalBack,drawCrystalFront} from './phase-crystal.js';
 
 export const definition={
   id:'phase-volume',name:'Phase Volume',batch:4,layoutMode:'single',
   theme:{bg:'#05070a',fg:'#f2f4ee',accent:'#a8dfff',muted:'#8c949c'},
   defaultSound:{waveform:'sawtooth',attack:.012,decay:.3,sustain:.6,release:1.3,cutoff:10000,resonance:1,gain:.3,ratio:1.5,index:.75,glide:.035,echo:.15},
-  defaultAppearance:{guideOpacity:.7,phosphor:.85,persistence:.7,phaseSamples:1050,phaseDotSize:2.6,phasePitch:4,phaseDepth:.85,phaseAngle:-.48,phaseTilt:.55,phaseSlices:12,phaseDelay:.025,phaseColour:'#a8dfff',background:'#05070a'},
+  defaultAppearance:{guideOpacity:.7,phosphor:.85,persistence:.7,phaseSamples:1050,phaseDotSize:2.6,phasePitch:4,phaseDepth:.85,phaseAngle:-.48,phaseTilt:.55,phaseSlices:12,phaseDelay:.025,phaseColour:'#a8dfff',background:'#05070a',crystal:.8,dispersion:.6},
   soundControls:[
     {key:'ratio',label:'Frequency ratio',min:.25,max:8,step:.25,unit:'×',section:'Oscillator relationship',description:'Modulator/carrier ratio; also the horizontal axis of the playing surface.'},
     {key:'index',label:'Modulation index',min:0,max:10,step:.05,section:'Oscillator relationship',description:'FM depth, shown by deformation of the phase-space trace.'},
     {key:'glide',label:'Pitch glide',min:.003,max:.3,step:.005,unit:'s',section:'Voice',description:'Pitch transition time between held keyboard notes.'}
   ],
   appearanceControls:[
-    {key:'guideOpacity',label:'Axis grid opacity',min:.05,max:.8,step:.01,section:'Plot',description:'Visibility of the phase axes and grid.'},
+    {key:'guideOpacity',label:'Engraved scales',min:.05,max:.8,step:.01,section:'Plot',description:'Visibility of the carrier and modulator scales engraved on the glass edges.'},
     {key:'phosphor',label:'Phosphor glow',min:0,max:1.5,step:.05,section:'Phosphor',description:'Local glow around each phase-volume dot.'},
     {key:'persistence',label:'Trace persistence',min:0,max:1,step:.05,section:'Phosphor',description:'Visibility of delayed signal slices behind the current carrier/modulator curve.'},
     {key:'phaseSamples',label:'Phase samples',min:200,max:1400,step:50,section:'Phase plot',description:'Number of points used to plot the carrier/modulator relationship.'},
@@ -23,6 +24,8 @@ export const definition={
     {key:'phaseDelay',label:'Slice delay',min:0,max:.08,step:.005,unit:'cyc',section:'Phase plot',description:'Time lag between carrier and modulator samples in successive depth slices, measured in carrier cycles.'},
     {key:'phaseTilt',label:'Plot tilt',min:-1.2,max:1.2,step:.05,unit:'rad',section:'Phase plot',description:'Vertical viewing angle that reveals separation between delayed sample planes.'},
     {key:'phaseAngle',label:'Plot rotation',min:-1.5,max:1.5,step:.05,unit:'rad',section:'Phase plot',description:'Viewing angle of the phase-space figure; does not change pitch.'},
+    {key:'crystal',label:'Glass block',min:0,max:1,step:.05,section:'Glass',description:'Presence of the glass block, its lit base and plinth around the figure.'},
+    {key:'dispersion',label:'Dispersion',min:0,max:1,step:.05,section:'Glass',description:'Colour splitting along the glass edges and around each engraved point.'},
     {key:'phaseColour',label:'Phase colour',kind:'color',section:'Palette',description:'Colour of the dotted carrier/modulator plot.'},
     {key:'background',label:'Plot background',kind:'color',section:'Palette',description:'Background colour of the phase-volume surface.'}
   ]
@@ -63,7 +66,8 @@ export function mount(host,api){
     renderer.domElement.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;';wrapper.insertBefore(renderer.domElement,surface.canvas);
     scene=new THREE.Scene();camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,2000);camera.position.z=700;
     geometry=new THREE.BufferGeometry();positions=new Float32Array(maxPoints*3);alpha=new Float32Array(maxPoints);shade=new Float32Array(maxPoints);geometry.setAttribute('position',new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage));geometry.setAttribute('alpha',new THREE.BufferAttribute(alpha,1).setUsage(THREE.DynamicDrawUsage));geometry.setAttribute('shade',new THREE.BufferAttribute(shade,1).setUsage(THREE.DynamicDrawUsage));
-    material=new THREE.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{colour:{value:new THREE.Color('#a8dfff')},size:{value:2},glow:{value:.5}},vertexShader:'attribute float alpha;attribute float shade;uniform float size;varying float a;varying float vShade;void main(){a=alpha;vShade=shade;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=size;}',fragmentShader:'uniform vec3 colour;uniform float glow;varying float a;varying float vShade;void main(){vec2 q=abs(gl_PointCoord-.5)*2.;float r=length(q),core=1.-smoothstep(.42,.55,max(q.x,q.y)),halo=exp(-r*r*4.)*glow*.17;gl_FragColor=vec4(mix(colour*vec3(.32,.5,.92),mix(colour,vec3(1.),core*.4),vShade),min(.98,a*(core+halo)));\n#include <colorspace_fragment>\n}' });points=new THREE.Points(geometry,material);points.frustumCulled=false;scene.add(points);
+    // Each sample is a micro-fracture in the glass: a hot core with a soft halo, softer and larger away from the focal plane, its halo split into colour.
+    material=new THREE.ShaderMaterial({transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,uniforms:{colour:{value:new THREE.Color('#a8dfff')},size:{value:2},glow:{value:.5},focus:{value:.004},split:{value:.6}},vertexShader:'attribute float alpha;attribute float shade;uniform float size;uniform float focus;varying float a;varying float vShade;varying float vBlur;void main(){vBlur=min(2.2,abs(position.z)*focus);a=alpha/(1.+vBlur*vBlur*.9);vShade=shade;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=size*(1.+vBlur*1.3);}',fragmentShader:'uniform vec3 colour;uniform float glow;uniform float split;varying float a;varying float vShade;varying float vBlur;void main(){vec2 q=(gl_PointCoord-.5)*2.;float r=length(q),core=exp(-r*r*(14.-vBlur*4.)),halo=exp(-r*r*3.)*(.18+glow*.3);vec3 fringe=vec3(exp(-pow(q.x+.38*split,2.)*5.),exp(-q.x*q.x*5.),exp(-pow(q.x-.38*split,2.)*5.));vec3 c=mix(colour*vec3(.45,.6,1.),colour,vShade)*halo*mix(vec3(1.),fringe*1.5,split)+vec3(1.)*core*(.55+.45*vShade);gl_FragColor=vec4(c,a*.24);\n#include <colorspace_fragment>\n}' });points=new THREE.Points(geometry,material);points.frustumCulled=false;scene.add(points);
   }catch{renderer?.dispose();renderer=null;}
   function modulate(p){api.setSound({ratio:Math.round(clamp((p.nx-.04)/.92,0,1)*31+1)/4,index:Math.round(clamp((.87-p.ny)/.75,0,1)*200)/20});}
   const soundOptions=()=>({...api.state.sound});
@@ -73,22 +77,20 @@ export function mount(host,api){
     up:p=>{if(contacts.get(p.id)?.ownsVoice)api.noteOff('phase-'+p.id);contacts.delete(p.id);api.save();},
     cancel:p=>{if(contacts.get(p.id)?.ownsVoice)(api.noteCancel||api.noteOff)('phase-'+p.id);contacts.delete(p.id);}
   });
-  function plots(w,h,v){
-    const key=JSON.stringify([w,h,surface.dpr,v.background,v.phaseColour,v.guideOpacity]);if(key===lastPlotKey)return;lastPlotKey=key;
-    baseCanvas.width=Math.round(w*surface.dpr);baseCanvas.height=Math.round(h*surface.dpr);bg.setTransform(surface.dpr,0,0,surface.dpr,0,0);
-    bg.fillStyle=v.background;bg.fillRect(0,0,w,h);const q=plotGeometry(w,h),x=22,y=q.top,pw=w-44,ph=q.bottom-q.top;
-    bg.strokeStyle=rgba(v.phaseColour,.28);bg.lineWidth=.7;bg.strokeRect(x,y,pw,ph);
-    for(let i=0;i<=12;i++)line(bg,[[x+pw*i/12,y],[x+pw*i/12,y+ph]],rgba(v.phaseColour,v.guideOpacity*.08),.5);
-    for(let i=0;i<=8;i++)line(bg,[[x,y+ph*i/8],[x+pw,y+ph*i/8]],rgba(v.phaseColour,v.guideOpacity*.08),.5);
-    line(bg,[[x,q.y],[x+pw,q.y]],rgba(v.phaseColour,.3),.7);line(bg,[[w/2,y],[w/2,y+ph]],rgba(v.phaseColour,.3),.7);
-    label(bg,'CARRIER',x+8,q.y-9,rgba(v.phaseColour,.6),9);label(bg,'MODULATOR',w/2+8,y+16,rgba(v.phaseColour,.6),9);
+  function figure(w,h,v){
+    // Scale and rotation shared by the engraved figure and the glass around it.
+    const pg=plotGeometry(w,h),ca=Math.cos(v.phaseAngle),sa=Math.sin(v.phaseAngle),ct=Math.cos(v.phaseTilt),st=Math.sin(v.phaseTilt),sx=Math.min(w*.36,(pg.bottom-pg.top)*.52)/Math.max(1,Math.abs(ca)+v.phaseDepth*1.25*Math.abs(sa)),sy=(pg.bottom-pg.top)*.32,depth=Math.min(sx,sy)*v.phaseDepth;
+    const zBound=depth*(.46+.625*Math.min(1.5,v.phaseDelay/.025)),xBound=sx*Math.abs(ca)+zBound*Math.abs(sa),yBound=sy*Math.abs(ct)+(zBound*Math.abs(ca)+sx*Math.abs(sa))*Math.abs(st),fit=Math.min(1,w*.44/Math.max(1,xBound),(pg.bottom-pg.top)*.42/Math.max(1,yBound))*.84;
+    return{cx:w*.5,cy:pg.y-(pg.bottom-pg.top)*.03,pg,ca,sa,ct,st,sx,sy,depth,zBound,fit};
   }
-  function phaseTrace(w,h,v,snap,t){
-    const count=Math.round(v.phaseSamples),layers=Math.round(v.phaseSlices),ratio=api.state.sound.ratio,index=api.state.sound.index,cx=w*.5,pg=plotGeometry(w,h),cy=pg.y;
-    const ca=Math.cos(v.phaseAngle),sa=Math.sin(v.phaseAngle),ct=Math.cos(v.phaseTilt),st=Math.sin(v.phaseTilt),sx=Math.min(w*.36,(pg.bottom-pg.top)*.52)/Math.max(1,Math.abs(ca)+v.phaseDepth*1.25*Math.abs(sa)),sy=(pg.bottom-pg.top)*.32,depth=Math.min(sx,sy)*v.phaseDepth;
-    const zBound=depth*(.46+.625*Math.min(1.5,v.phaseDelay/.025)),xBound=sx*Math.abs(ca)+zBound*Math.abs(sa),yBound=sy*Math.abs(ct)+(zBound*Math.abs(ca)+sx*Math.abs(sa))*Math.abs(st),fit=Math.min(1,w*.44/Math.max(1,xBound),(pg.bottom-pg.top)*.42/Math.max(1,yBound));
+  function backdrop(w,h,v,k,level){
+    const bw=Math.round(w*surface.dpr),bh=Math.round(h*surface.dpr);if(baseCanvas.width!==bw||baseCanvas.height!==bh){baseCanvas.width=bw;baseCanvas.height=bh;}
+    bg.setTransform(surface.dpr,0,0,surface.dpr,0,0);drawCrystalBack(bg,w,h,k,v,level);
+  }
+  function phaseTrace(w,h,v,snap,t,g){
+    const count=Math.round(v.phaseSamples),layers=Math.round(v.phaseSlices),ratio=api.state.sound.ratio,index=api.state.sound.index,{cx,cy,ca,sa,ct,st,sx,sy,depth,fit}=g;
     const active=snap.voices.filter(n=>n.level>.005).sort((a,b)=>b.started-a.started),voice=active.find(n=>n.midi===selected)||active[0],rms=clamp(snap.rms*5,0,1),phase=voice?(snap.time-voice.started)*TAU*440*Math.pow(2,(voice.midi-69)/12):0;let n=0;
-    if(renderer){material.uniforms.colour.value.set(v.phaseColour);material.uniforms.glow.value=v.phosphor;material.uniforms.size.value=v.phaseDotSize*Math.min(devicePixelRatio||1,1.6)*(1+v.phosphor*.9);}
+    if(renderer){material.uniforms.colour.value.set(v.phaseColour);material.uniforms.glow.value=v.phosphor;material.uniforms.size.value=v.phaseDotSize*Math.min(devicePixelRatio||1,1.6)*(1.7+v.phosphor*1.1);material.uniforms.focus.value=1.6/Math.max(40,sx);material.uniforms.split.value=v.dispersion;}
     // A time-delay embedding: X is the current carrier; each plane samples
     // the modulator and quadrature carrier at an older, explicit phase lag.
     // The depth dimension separates these measured relationships, rather
@@ -110,7 +112,7 @@ export function mount(host,api){
     frame(t,dt){surface.resize();const w=surface.width,h=surface.height,v={...definition.defaultAppearance,...api.state.appearance},snap=api.audio.snapshot();c.clearRect(0,0,w,h);
       if(renderer&&(lastW!==w||lastH!==h)){renderer.setSize(w,h,false);camera.left=-w/2;camera.right=w/2;camera.top=h/2;camera.bottom=-h/2;camera.updateProjectionMatrix();lastW=w;lastH=h;}
       const sounding=snap.voices.filter(v=>v.level>.001).sort((a,b)=>b.started-a.started)[0];if(sounding)selected=sounding.midi;
-      plots(w,h,v);phaseTrace(w,h,v,snap,t);
+      const g=figure(w,h,v),k=crystalGeometry(g),level=clamp(snap.rms*5),clock=api.reducedMotion?0:t;backdrop(w,h,v,k,level);phaseTrace(w,h,v,snap,t,g);drawCrystalFront(c,k,v,level,clock);
       label(c,'PHASE VOLUME / DELAY EMBEDDING',22,20,rgba(v.phaseColour,.65),w<600?8:10);
       label(c,`${api.state.sound.ratio.toFixed(2)} : 1`,22,47,v.phaseColour,w<600?22:29);label(c,`I ${api.state.sound.index.toFixed(2)}`,w-22,47,v.phaseColour,16,'right');
       for(const q of contacts.values()){const x=q.nx*w,y=q.ny*h;c.strokeStyle=rgba(v.phaseColour,.8);c.lineWidth=.7;c.beginPath();c.arc(x,y,9,0,TAU);c.stroke();line(c,[[x-15,y],[x+15,y]],rgba(v.phaseColour,.4));line(c,[[x,y-15],[x,y+15]],rgba(v.phaseColour,.4));}

@@ -13,7 +13,7 @@ const ASSETS = [
   'instruments/relay.js', 'instruments/relay-renderer.js', 'relay-voice.js', 'instruments/cellular.js', 'instruments/census.js',
   'instruments/swarm.js', 'instruments/graticule.js', 'instruments/waveform.js',
   'instruments/geo.js', 'instruments/hand.js', 'instruments/structure.js', 'instruments/granular.js',
-  'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/phase-volume.js',
+  'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/phase-volume.js', 'instruments/phase-crystal.js',
   'instruments/milkdrop.js', 'instruments/milkdrop-renderer.js',
   'instruments/receiver.js', 'instruments/receiver-renderer.js', 'receiver-voice.js',
   'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js', 'instruments/vesicle-scenery.js', 'instruments/vesicle-world.js',
