@@ -1,14 +1,16 @@
 import * as THREE from '../vendor/three.module.min.js';
 import {renderPixelRatio} from '../render-performance.js';
 const shellVertex=`varying vec3 n;varying vec3 eye;varying vec3 p;void main(){vec4 v=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);eye=normalize(-v.xyz);p=position;gl_Position=projectionMatrix*v;}`;
-const shellFragment=`uniform vec3 colour;uniform float opacity;uniform float time;varying vec3 n;varying vec3 eye;varying vec3 p;void main(){float rim=pow(1.-abs(dot(normalize(n),normalize(eye))),3.5);float s=pow(max(0.,dot(normalize(n),normalize(vec3(-.6,.8,1.)))),44.);float bands=pow(.5+.5*sin(p.y*8.+sin(p.x*5.+time*.15)),18.)*.04;gl_FragColor=vec4(mix(colour,vec3(.85,1.,1.),s),opacity*(.004+rim*.55+s*.24+bands*rim));}`;
+// Cel-shaded soap film: a firm rim line, a milky cap toward the light and two
+// hard-edged highlight shapes, readable against bright painted water.
+const shellFragment=`uniform vec3 colour;uniform float opacity;uniform float time;varying vec3 n;varying vec3 eye;varying vec3 p;void main(){vec3 N=normalize(n);float facing=abs(dot(N,normalize(eye)));float rim=pow(1.-facing,3.);float line=smoothstep(.66,.8,1.-facing);float cap=smoothstep(-.1,1.,N.y)*.2;float wobble=sin(p.y*7.+time*.4)*.012;float key=smoothstep(.972+wobble,.98+wobble,dot(N,normalize(vec3(-.55,.62,.56))));float kicker=smoothstep(.995,.997,dot(N,normalize(vec3(.5,-.52,.7))));float streak=smoothstep(.9,.93,dot(N,normalize(vec3(-.78,.2,.6))))*step(.955,1.-abs(N.y-.2)*.4)*.0;float white=max(max(key,kicker*.8),max(line*.75,cap*1.6)+streak);gl_FragColor=vec4(mix(colour,vec3(1.),clamp(white,0.,1.)),opacity*clamp(cap+rim*.3+line*.6+key*.9+kicker*.6,0.,1.));}`;
 
 export class VesicleRenderer {
  constructor(host,{mobile=false}={}) {
   this.mobile=mobile;this.ready=false;this.resources=[];this.fins=[];this.tendrils=[];
   try {
    this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:!mobile,powerPreference:'high-performance'});
-   this.renderer.setClearColor(0,0);this.renderer.outputColorSpace=THREE.SRGBColorSpace;this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.05;
+   this.renderer.setClearColor(0,0);this.renderer.outputColorSpace=THREE.SRGBColorSpace;this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.22;
    this.el=this.renderer.domElement;this.el.style.cssText='position:absolute;pointer-events:none;z-index:1;';this.el.setAttribute('aria-hidden','true');host.append(this.el);
    this.scene=new THREE.Scene();this.camera=new THREE.PerspectiveCamera(34,1,.1,30);this.camera.position.set(0,0,5.8);
    this.scene.add(new THREE.HemisphereLight('#b6e8ff','#301e57',1.25));

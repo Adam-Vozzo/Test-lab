@@ -1,6 +1,7 @@
 import {splitLayout} from '../instrument-layout.js';
 import {createOvergrowth} from './roses-overgrowth.js';
 import {clamp,rgba} from './kit.js';
+import {createGlyphField} from './roses-ascii.js';
 const TAU=Math.PI*2;
 
 // A single branching instrument: gestures deform the objects carrying the sound.
@@ -17,7 +18,7 @@ export function createRoseGarden(host,api,play,regrow){
  </style><div class="rg-flower"></div><section class="rg-console" aria-label="Living rose instrument"><canvas class="rg-organ" aria-hidden="true"></canvas></section><canvas class="rg-growth" aria-hidden="true"></canvas>`;
  host.append(root);
  const flower=root.querySelector('.rg-flower'),panel=root.querySelector('.rg-console'),canvas=root.querySelector('.rg-organ'),c=canvas.getContext('2d'),growth=root.querySelector('.rg-growth'),ecology=createOvergrowth(growth,api),abort=new AbortController(),opts={signal:abort.signal},controls=[],contacts=new Map(),timers=new Set(),events=[];
- let pattern=[0,2,1,4,3,1,0,2,4,3,1,3,4,2,1,0],selected=0,current=-1,layout=null,geom=null,time=0,active='',serial=0,lastSound=0;
+ let pattern=[0,2,1,4,3,1,0,2,4,3,1,3,4,2,1,0],selected=0,current=-1,layout=null,geom=null,time=0,active='',serial=0,lastSound=0,pixelScale=1;const glyphs=createGlyphField();
  function audition(index,kind='touch'){const id='roses-organ-'+kind+'-'+(++serial);play(index,id,true);const timer=setTimeout(()=>{play(index,id,false);timers.delete(timer);},180);timers.add(timer);}
  function read(key){return api.state.sound[key];}
  function point(e){const b=panel.getBoundingClientRect();return{x:e.clientX-b.x,y:e.clientY-b.y};}
@@ -61,48 +62,86 @@ export function createRoseGarden(host,api,play,regrow){
   for(let i=0;i<5;i++){const a=(i/5)*TAU-Math.PI/2;geom['flower'+i]={x:geom.mix.x+Math.cos(a)*geom.mix.r*.86,y:geom.mix.y+Math.sin(a)*geom.mix.r*.72,r:Math.max(15,unit*.04)};}
   for(let i=0;i<16;i++){const f=i/15;geom['step'+i]={x:w*(.08+f*.73),y:h*(.85+Math.sin(f*TAU*1.25)*.035+(i%2? .028:0)),r:Math.max(11,unit*.024)};}
   for(const control of controls){const b=geom[control.key],rr=control.key==='mix'?b.r*.59:Math.max(17,b.r*1.2);Object.assign(control.button.style,{left:b.x-rr+'px',top:b.y-rr+'px',width:rr*2+'px',height:rr*2+'px'});}
-  if(canvas.width!==Math.ceil(w)||canvas.height!==Math.ceil(h)){canvas.width=Math.ceil(w);canvas.height=Math.ceil(h);canvas.style.width=w+'px';canvas.style.height=h+'px';}
+  pixelScale=Math.min(2,Math.max(1,Math.round(devicePixelRatio||1)));if(canvas.width!==Math.ceil(w*pixelScale)||canvas.height!==Math.ceil(h*pixelScale)){canvas.width=Math.ceil(w*pixelScale);canvas.height=Math.ceil(h*pixelScale);canvas.style.width=w+'px';canvas.style.height=h+'px';}
   if(growth.width!==Math.ceil(r.width)||growth.height!==Math.ceil(r.height)){growth.width=Math.ceil(r.width);growth.height=Math.ceil(r.height);growth.style.width=r.width+'px';growth.style.height=r.height+'px';}
  }
  function label(text,x,y,colour='#95c9b1',align='center',size=9){c.font=`${size}px monospace`;c.textAlign=align;c.fillStyle=colour;c.fillText(text,x,y);}
- function halo(x,y,r,colour,a=.3){const g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,rgba(colour,a));g.addColorStop(1,'transparent');c.fillStyle=g;c.fillRect(x-r,y-r,r*2,r*2);}
- function stroke(colour,width=1){c.strokeStyle=colour;c.lineWidth=width;c.stroke();}
+ // Terminal furniture: a segmented level bar and corner brackets locate each organ.
+ function gauge(x,y,fraction,colour,segments=12){const sw=3,gap=1,width=segments*(sw+gap)-gap,lit=Math.round(clamp(fraction)*segments);for(let k=0;k<segments;k++){c.fillStyle=rgba(colour,k<lit?.95:.22);c.fillRect(Math.round(x-width/2+k*(sw+gap)),Math.round(y),sw,k<lit?5:2);}}
+ function brackets(x,y,rx,ry,colour,alpha=.5){c.strokeStyle=rgba(colour,alpha);c.lineWidth=1;const n=6;for(const [sx,sy]of[[-1,-1],[1,-1],[1,1],[-1,1]]){const px=Math.round(x+sx*rx)+.5,py=Math.round(y+sy*ry)+.5;c.beginPath();c.moveTo(px-sx*n,py);c.lineTo(px,py);c.lineTo(px,py-sy*n);c.stroke();}}
+ const hex=fraction=>'0x'+Math.round(clamp(fraction)*255).toString(16).toUpperCase().padStart(2,'0');
  function organFrame(v,t,snapshot){
-  const {w,h,mix,rain,echo,filter,decay,regrow}=geom,mt=api.reducedMotion?0:t,level=clamp(snapshot.rms*9),glass=read('roseGlass'),body=read('roseBody');c.clearRect(0,0,w,h);
-  // The root network is the signal path: limbs join each playable organ to the nexus.
-  for(const [n,key]of ['rain','echo','filter','decay'].entries()){
-   const p=geom[key],end={x:mix.x,y:mix.y};for(let k=0;k<4;k++){c.beginPath();c.moveTo(p.x,p.y);c.bezierCurveTo(p.x+(end.x-p.x)*.1+k*4,p.y+(end.y-p.y)*.7,end.x+(p.x-end.x)*.5,end.y-k*4,end.x,end.y);stroke(rgba(k%2?v.mossColour:'#746791',.25+level*.3),k===0?2:1);}
-   for(let k=0;k<5;k++){const f=(mt*.18+k/5)%1,x=p.x+(end.x-p.x)*f,y=p.y+(end.y-p.y)*(f*f*(3-2*f));halo(x,y,5,'#98e5c6',.22+level*.3);c.fillStyle='#96c6a5';c.fillRect(x,y,1,2);}
+  const {w,h,mix,rain,echo,filter,decay,regrow}=geom,mt=api.reducedMotion?0:t,level=clamp(snapshot.rms*9),glass=read('roseGlass'),body=read('roseBody'),moss=v.mossColour,petal=v.petalColour,small=h<400;
+  c.setTransform(pixelScale,0,0,pixelScale,0,0);c.clearRect(0,0,w,h);
+  // Everything below is painted as light into the glyph field, in CSS pixels.
+  const g=glyphs.begin(w,h,pixelScale),glow=(x,y,r,colour,a)=>{const q=g.createRadialGradient(x,y,0,x,y,r);q.addColorStop(0,rgba(colour,a));q.addColorStop(1,rgba(colour,0));g.fillStyle=q;g.beginPath();g.arc(x,y,r,0,TAU);g.fill();},dot=(x,y,r,colour,a=1)=>{g.fillStyle=rgba(colour,a);g.beginPath();g.arc(x,y,r,0,TAU);g.fill();};
+  // Signal limbs join each organ to the nexus; packets of light travel inward.
+  for(const key of ['rain','echo','filter','decay']){const p=geom[key],bend=(f)=>({x:p.x+(mix.x-p.x)*f,y:p.y+(mix.y-p.y)*(f*f*(3-2*f))});
+   g.beginPath();g.moveTo(p.x,p.y);for(let k=1;k<=24;k++){const q=bend(k/24);g.lineTo(q.x,q.y);}g.strokeStyle=rgba(moss,.3+level*.25);g.lineWidth=4;g.stroke();
+   for(let k=0;k<3;k++){const q=bend((mt*.16+k/3)%1);dot(q.x,q.y,5,'#e6fff0',.75+level*.25);}
   }
-  // Mycelial filaments fan out from a freely dragged nexus; shape carries brightness/body.
+  // Mycelium: filaments fan from a nexus that is dragged to balance glass against body.
   const nx=mix.x+(glass-.5)*mix.r*.7,ny=mix.y+(.5-body)*mix.r*.6;
-  halo(nx,ny,mix.r*.8,'#79d6b6',.08+level*.2);
-  for(let j=0;j<52;j++){const angle=j/52*TAU,r=mix.r*(.55+glass*.3+.08*Math.sin(j*4.1)),x=mix.x+Math.cos(angle)*r,y=mix.y+Math.sin(angle)*r*.73;
-   c.beginPath();c.moveTo(nx,ny);c.bezierCurveTo(nx+Math.cos(angle+1)*r*.38,ny+Math.sin(angle)*r*.2,x+Math.cos(mt*.5+j)*12,y+Math.sin(mt*.6+j)*8,x,y);stroke(rgba(j%5?v.mossColour:v.petalColour,.22+body*.25+level*.3));
-   const tip=2+Math.sin(j*3.1)*1.3;c.fillStyle=rgba(j%5?'#a5e7c0':'#ffd4eb',.5+level*.4);c.fillRect(x,y,tip,tip);
+  for(let j=0;j<24;j++){const angle=j/24*TAU,r=mix.r*(.55+glass*.3+.08*Math.sin(j*4.1)),x=mix.x+Math.cos(angle)*r,y=mix.y+Math.sin(angle)*r*.73,sway=Math.sin(mt*.5+j);
+   g.beginPath();g.moveTo(nx,ny);g.bezierCurveTo(nx+Math.cos(angle+1)*r*.38,ny+Math.sin(angle)*r*.2,x+sway*12,y+Math.cos(mt*.6+j)*8,x,y);g.strokeStyle=rgba(j%5?moss:petal,.34+body*.3+level*.3);g.lineWidth=2.6;g.stroke();
+   dot(x,y,3.4+Math.sin(j*3.1),j%5?'#d6ffe6':'#ffe1f0',.8+level*.2);
+   // A spore of light runs out along every third filament while sound is present.
+   if(j%3===0&&level>.02){const f=(mt*.9+j*.13)%1;dot(nx+(x-nx)*f,ny+(y-ny)*f,4,'#ffffff',level);}
   }
-  for(let i=0;i<5;i++){const p=geom['flower'+i],playing=snapshot.voices.some(q=>q.id.includes('organ')&&q.level>.02)&&selected===i;halo(p.x,p.y,p.r*2,v.petalColour,playing?.6:.14);c.save();c.translate(p.x,p.y);c.rotate(i*.8+Math.sin(mt*.4+i)*.1);c.beginPath();c.moveTo(0,-p.r);c.bezierCurveTo(p.r*1.1,-p.r*.2,p.r*.6,p.r*.6,0,p.r*.5);c.bezierCurveTo(-p.r*.6,p.r*.6,-p.r*.8,-p.r*.2,0,-p.r);c.fillStyle=rgba(v.petalColour,selected===i?.55:.2);c.fill();stroke(rgba('#e8b3ce',.6));c.restore();label(String(i+1).padStart(2,'0'),p.x,p.y+3,'#f5d9e8');}
-  c.fillStyle='#d7ffe7';c.fillRect(nx-2,ny-2,4,4);label('GLASS '+glass.toFixed(2)+' / BODY '+body.toFixed(2),mix.x,mix.y+mix.r*.99,'#a4d1bb', 'center',h<400?8:9);
-  // Rain is a suspended droplet reservoir. Its meniscus is the actual emission amount.
-  c.save();c.translate(rain.x,rain.y);const rr=rain.r,fill=read('rainDensity');c.beginPath();c.moveTo(0,-rr*1.5);c.bezierCurveTo(rr*.2,-rr*.5,rr*1.2,0,rr*.7,rr*.7);c.bezierCurveTo(rr*.1,rr*1.4,-rr*.8,rr*.9,-rr*.8,rr*.2);c.bezierCurveTo(-rr*.8,-rr*.3,-rr*.2,-rr*.8,0,-rr*1.5);c.save();c.clip();const liquid=c.createLinearGradient(0,-rr,0,rr);liquid.addColorStop(0,'#8cf2d055');liquid.addColorStop(1,'#3e867c99');c.fillStyle=liquid;c.fillRect(-rr,-rr*1.4+rr*2.5*(1-fill),rr*2,rr*3);c.beginPath();const yy=-rr*1.4+rr*2.5*(1-fill);for(let x=-rr;x<=rr;x+=2){const y=yy+Math.sin(x*.15+mt*2)*2;x===-rr?c.moveTo(x,y):c.lineTo(x,y);}stroke('#b7ffe1');c.restore();c.beginPath();c.moveTo(0,-rr*1.5);c.bezierCurveTo(rr*.2,-rr*.5,rr*1.2,0,rr*.7,rr*.7);c.bezierCurveTo(rr*.1,rr*1.4,-rr*.8,rr*.9,-rr*.8,rr*.2);c.bezierCurveTo(-rr*.8,-rr*.3,-rr*.2,-rr*.8,0,-rr*1.5);stroke('#76c3b5');c.restore();halo(rain.x,rain.y,rr*2.3,'#43d4b1',active==='rain'?.35:.12);
-  label('RAIN '+Math.round(fill*100)+'%',rain.x,rain.y+rr*1.6);label('↕ DENSITY · ↔ WIND',rain.x,rain.y+rr*1.6+12,'#709c8d','center',h<400?7:8);
-  if(api.state.playing)for(let i=0;i<4;i++){const f=(mt*.6+i/4)%1;c.fillStyle=rgba('#b2fbe4',1-f);c.fillRect(rain.x+Math.sin(i)*rr*.3+f*read('rainWind')*25,rain.y+rr+f*rr,1,3);}
-  // Echo is an unfurling spiral, with visible repeat nodes spaced by delay time.
-  const amount=read('echo')/.45,feedback=read('feedback');halo(echo.x,echo.y,echo.r*2,'#b672c5',.12+amount*.15);c.beginPath();for(let i=0;i<130;i++){const f=i/129,a=f*TAU*(1.4+feedback*2)+mt*.12,r=echo.r*(.15+f*(.8+amount*.35)),x=echo.x+Math.cos(a)*r,y=echo.y+Math.sin(a)*r*.7;i?c.lineTo(x,y):c.moveTo(x,y);}stroke('#b789bc',1.2);
-  for(let i=0;i<5;i++){const f=(mt/(read('delayTime')*6)+i/5)%1,a=f*TAU*(1.4+feedback*2)+mt*.12,r=echo.r*(.15+f*(.8+amount*.35));halo(echo.x+Math.cos(a)*r,echo.y+Math.sin(a)*r*.7,6,'#ed9bdb',amount*(1-f*.8));}
-  label('ECHO '+Math.round(amount*100)+'%',echo.x,echo.y+echo.r*1.5);label('↕ LEVEL · ↔ FEEDBACK',echo.x,echo.y+echo.r*1.5+12,'#9c78a0','center',h<400?7:8);
-  // Filter leaf physically opens into two curved lobes as cutoff rises.
-  const open=clamp(Math.log(read('cutoff')/800)/Math.log(18000/800)),fr=filter.r;
-  c.save();c.translate(filter.x,filter.y);c.rotate(-.6);for(const side of[-1,1]){c.beginPath();c.moveTo(0,-fr);c.bezierCurveTo(side*fr*(.2+open),-fr*.5,side*fr*(.3+open),fr*.6,0,fr);c.quadraticCurveTo(side*fr*.1,0,0,-fr);c.fillStyle=rgba('#639a6f',.15+open*.2);c.fill();stroke('#a2c59a');for(let k=0;k<5;k++){const yy=(k/4-.5)*fr*1.6;c.beginPath();c.moveTo(0,yy);c.lineTo(side*fr*(.2+open)*Math.sin(k/4*Math.PI),yy-fr*.25);stroke('#70997670');}}c.restore();halo(filter.x,filter.y,fr*1.6,'#a5ee9e',.1+level*open*.3);label((read('cutoff')/1000).toFixed(1)+' kHz',filter.x,filter.y+fr*1.4);label('↕ OPEN · ↔ Q',filter.x,filter.y+fr*1.4+12,'#7ea276','center',h<400?7:8);
-  // Decay is a hanging seed with a luminous tail whose length is the release time.
-  const dr=decay.r,dec=read('roseDecay'),release=read('release'),dh=dr*(.5+dec*1.25),dw=dr*(.75-dec*.25);halo(decay.x,decay.y,dh*1.5,'#d583bb',active==='decay'?.26:.1);c.beginPath();c.moveTo(decay.x,decay.y-dh);c.bezierCurveTo(decay.x-dw,decay.y-dh*.3,decay.x-dw,decay.y+dh*.8,decay.x,decay.y+dh);c.bezierCurveTo(decay.x+dw,decay.y+dh*.4,decay.x+dw,decay.y,decay.x,decay.y-dh);c.fillStyle=rgba('#d893af',.15+dec*.2);c.fill();stroke('#c5a0b1');for(let k=0;k<18;k++){const f=k/18,xx=decay.x+Math.sin(mt*.6+f*4)*f*dr*.3,yy=decay.y+dh+f*dr*(.4+release*.42);c.fillStyle=rgba('#f6c5df',(1-f)*(.2+dec*.7));c.fillRect(xx,yy,2,3);}
-  label('DECAY '+dec.toFixed(2)+' / '+release.toFixed(1)+'s',decay.x,decay.y-dr*2.05);label('↕ GLASS · ↔ RELEASE',decay.x,decay.y-dr*2.05+12,'#9c7890','center',h<400?7:8);
-  // A continuous root with playable seed pods replaces the button matrix.
-  c.beginPath();for(let i=0;i<16;i++){const p=geom['step'+i];i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y);}stroke('#73a58c88',1.5);
-  for(let i=0;i<16;i++){const base=geom['step'+i],held=[...contacts.values()].some(q=>q.control.key==='step'+i),p={...base,y:base.y-(held?base.r*.4:0)},n=pattern[i],on=(api.state.playing&&current===i)||held,r=p.r*(n<0?.45:.55+n*.08)*(held?1.5:1);if(on)halo(p.x,p.y,p.r*2.4,'#c4ffae',.65);c.save();c.translate(p.x,p.y);c.rotate((i%2?1:-1)*.4);c.beginPath();c.ellipse(0,0,r*.65,r,0,0,TAU);c.fillStyle=rgba(n<0?'#345847':v.petalColour,on?.7:.22+n*.04);c.fill();stroke(on?'#e4ffbc':'#b68b9b');c.restore();label(n<0?'·':n+1,p.x,p.y+3,on?'#ecffd9':'#d5b9ce','center',h<400?8:9);controls.find(q=>q.key==='step'+i).button.dataset.current=on;controls.find(q=>q.key==='step'+i).button.setAttribute('aria-label','Memory seed '+(i+1)+': '+(n<0?'rest':'flower '+(n+1))+'. Tap to change; drag up or down.');}
-  label('MEMORY / 16 · TAP OR DRAG SEEDS',w*.43,h*.965,'#8dab95','center',h<400?7:9);
-  // Regrow is a split, germinating seed, distinct from the memory buds.
-  halo(regrow.x,regrow.y,regrow.r*2,'#e98ac5',.2);for(const s of[-1,1]){c.beginPath();c.ellipse(regrow.x+s*regrow.r*.3,regrow.y,regrow.r*.4,regrow.r*.85,s*.3,0,TAU);c.fillStyle='#543b57';c.fill();stroke('#daa6c5');}c.beginPath();c.moveTo(regrow.x,regrow.y+3);c.lineTo(regrow.x,regrow.y-regrow.r*1.4);c.lineTo(regrow.x+regrow.r*.4,regrow.y-regrow.r*1.7);stroke('#b7e8bd',1.5);label('REGROW',regrow.x,regrow.y+regrow.r*1.45,'#e5b2cf','center',h<400?7:8);
+  glow(nx,ny,mix.r*.3,'#bdfbe0',.55+level*.4);dot(nx,ny,5,'#ffffff',1);
+  // Five buds: tight rosettes that open and burn white while they sound.
+  const sounding=snapshot.voices.some(q=>q.id.includes('organ')&&q.level>.02);
+  for(let i=0;i<5;i++){const p=geom['flower'+i],lit=selected===i,playing=sounding&&lit,r=p.r*(playing?1.75:1.4),spin=mt*.5+i;
+   glow(p.x,p.y,r*1.5,petal,lit?.5:.2);
+   for(let k=0;k<5;k++){const a=k/5*TAU+spin;g.beginPath();g.ellipse(p.x+Math.cos(a)*r*.42,p.y+Math.sin(a)*r*.42,r*.52,r*.3,a,0,TAU);g.fillStyle=rgba(petal,lit?.85:.42);g.fill();}
+   dot(p.x,p.y,r*.3,'#ffffff',playing?1:lit?.8:.3);
+  }
+  // Rain reservoir: a hanging vessel whose liquid level is the rainfall amount.
+  const rr=rain.r,fill=read('rainDensity'),vessel=()=>{g.beginPath();g.moveTo(rain.x,rain.y-rr*1.5);g.bezierCurveTo(rain.x+rr*.2,rain.y-rr*.5,rain.x+rr*1.2,rain.y,rain.x+rr*.7,rain.y+rr*.7);g.bezierCurveTo(rain.x+rr*.1,rain.y+rr*1.4,rain.x-rr*.8,rain.y+rr*.9,rain.x-rr*.8,rain.y+rr*.2);g.bezierCurveTo(rain.x-rr*.8,rain.y-rr*.3,rain.x-rr*.2,rain.y-rr*.8,rain.x,rain.y-rr*1.5);};
+  const surfaceY=rain.y-rr*1.4+rr*2.5*(1-fill);
+  vessel();g.fillStyle=rgba(moss,.12);g.fill();g.save();vessel();g.clip();const liquid=g.createLinearGradient(0,surfaceY,0,rain.y+rr*1.2);liquid.addColorStop(0,rgba('#8ff0cf',.5));liquid.addColorStop(1,rgba('#d8fff0',.98));g.fillStyle=liquid;g.fillRect(rain.x-rr,surfaceY,rr*2.2,rr*3);
+  g.beginPath();for(let x=-rr;x<=rr*1.2;x+=3){const y=surfaceY+Math.sin(x*.12+mt*2)*2.5;x===-rr?g.moveTo(rain.x+x,y):g.lineTo(rain.x+x,y);}g.strokeStyle='#ffffff';g.lineWidth=4;g.stroke();g.restore();
+  vessel();g.strokeStyle=rgba('#8fe3c9',active==='rain'?.95:.6);g.lineWidth=3.4;g.stroke();
+  g.beginPath();g.moveTo(rain.x,rain.y-rr*1.5);g.lineTo(rain.x,rain.y-rr*2.3);g.strokeStyle=rgba(moss,.5);g.lineWidth=3;g.stroke();
+  if(api.state.playing)for(let i=0;i<5;i++){const f=(mt*.7+i/5)%1;dot(rain.x+Math.sin(i*2.4)*rr*.4+f*read('rainWind')*30,rain.y+rr*1.1+f*rr*1.6,3,'#e2fff4',1-f);}
+  // Echo: an unfurling tendril; repeats travel outward along it and fade.
+  const amount=read('echo')/.45,feedback=read('feedback'),turn=f=>{const a=f*TAU*(1.4+feedback*2)+mt*.12,r=echo.r*(.15+f*(.8+amount*.35));return{x:echo.x+Math.cos(a)*r,y:echo.y+Math.sin(a)*r*.75};};
+  for(let s=0;s<6;s++){g.beginPath();for(let i=0;i<=20;i++){const q=turn((s+i/20)/6);i?g.lineTo(q.x,q.y):g.moveTo(q.x,q.y);}g.strokeStyle=rgba('#e6b4f2',1-s*.09);g.lineWidth=4.6-s*.3;g.stroke();}
+  for(let i=0;i<5;i++){const f=(mt/(read('delayTime')*6)+i/5)%1,q=turn(f);dot(q.x,q.y,5.5,'#ffe3fb',amount*(1-f*.75));}
+  dot(echo.x,echo.y,4,'#ffffff',.5+amount*.5);
+  // Filter leaf: two lobes that open with the cutoff, veins bright against the blade.
+  const open=clamp(Math.log(read('cutoff')/800)/Math.log(18000/800)),fr=filter.r*1.15;
+  g.save();g.translate(filter.x,filter.y);g.rotate(-.6);
+  for(const side of[-1,1]){g.beginPath();g.moveTo(0,-fr);g.bezierCurveTo(side*fr*(.25+open),-fr*.5,side*fr*(.35+open),fr*.6,0,fr);g.closePath();const blade=g.createLinearGradient(0,0,side*fr*(.4+open),0);blade.addColorStop(0,rgba('#8fd08a',.5));blade.addColorStop(1,rgba('#3f7a4c',.1+level*open*.4));g.fillStyle=blade;g.fill();
+   for(let k=0;k<5;k++){const yy=(k/4-.5)*fr*1.5;g.beginPath();g.moveTo(0,yy);g.lineTo(side*fr*(.25+open)*Math.sin((k+.6)/5*Math.PI)*.85,yy-fr*.22);g.strokeStyle=rgba('#e3ffd6',.95);g.lineWidth=3;g.stroke();}g.beginPath();g.moveTo(0,-fr);g.bezierCurveTo(side*fr*(.25+open),-fr*.5,side*fr*(.35+open),fr*.6,0,fr);g.strokeStyle=rgba('#a9e89f',.7);g.lineWidth=2.6;g.stroke();}
+  g.beginPath();g.moveTo(0,-fr*1.05);g.lineTo(0,fr*1.25);g.strokeStyle='#f1ffe8';g.lineWidth=3.4;g.stroke();g.restore();
+  // Decay seed: a hanging pod that lengthens with decay and sheds a tail as long as the release.
+  const dr=decay.r,dec=read('roseDecay'),release=read('release'),dh=dr*(.6+dec*1.25),dw=dr*(.85-dec*.25);
+  g.beginPath();g.moveTo(decay.x,decay.y-dh);g.bezierCurveTo(decay.x-dw,decay.y-dh*.3,decay.x-dw,decay.y+dh*.8,decay.x,decay.y+dh);g.bezierCurveTo(decay.x+dw,decay.y+dh*.4,decay.x+dw,decay.y,decay.x,decay.y-dh);const husk=g.createLinearGradient(decay.x-dw,decay.y-dh,decay.x+dw,decay.y+dh);husk.addColorStop(0,rgba('#ffd9ec',.95));husk.addColorStop(.6,rgba('#d680ac',.6));husk.addColorStop(1,rgba('#7a3f66',.35));g.fillStyle=husk;g.fill();g.strokeStyle=rgba('#f3b3d2',active==='decay'?1:.7);g.lineWidth=3;g.stroke();
+  for(let k=0;k<12;k++){const f=k/12;dot(decay.x+Math.sin(mt*.6+f*4)*f*dr*.35,decay.y+dh+6+f*dr*(.5+release*.5),3.2*(1-f*.6),'#ffd3ea',(1-f)*(.35+dec*.65));}
+  // Memory root: sixteen seed pods on one runner; the sounding pod flares.
+  g.beginPath();for(let i=0;i<16;i++){const p=geom['step'+i];i?g.lineTo(p.x,p.y):g.moveTo(p.x,p.y);}g.strokeStyle=rgba(moss,.5);g.lineWidth=3.4;g.stroke();
+  const pods=[];
+  for(let i=0;i<16;i++){const base=geom['step'+i],held=[...contacts.values()].some(q=>q.control.key==='step'+i),p={...base,y:base.y-(held?base.r*.4:0)},n=pattern[i],on=(api.state.playing&&current===i)||held,r=p.r*(n<0?.5:.78+n*.09)*(held?1.4:1);
+   if(on)glow(p.x,p.y,p.r*2.6,'#e0ffc8',.9);
+   g.beginPath();g.ellipse(p.x,p.y,r*.8,r,(i%2?1:-1)*.4,0,TAU);g.fillStyle=n<0?rgba(moss,.3):rgba(petal,on?1:.38+n*.1);g.fill();if(on)dot(p.x,p.y,r*.5,'#ffffff',1);
+   pods.push({p,n,on,i});
+  }
+  // Regrow: a split seed with a sprout.
+  for(const s of[-1,1]){g.beginPath();g.ellipse(regrow.x+s*regrow.r*.42,regrow.y,regrow.r*.5,regrow.r*.95,s*.3,0,TAU);g.fillStyle=rgba('#c58fd0',.6);g.fill();}
+  g.beginPath();g.moveTo(regrow.x,regrow.y+3);g.lineTo(regrow.x,regrow.y-regrow.r*1.6);g.lineTo(regrow.x+regrow.r*.6,regrow.y-regrow.r*2);g.strokeStyle='#dcffe0';g.lineWidth=3.2;g.stroke();
+  glyphs.render(c,mt,{bloom:.42+level*.2,shimmer:!api.reducedMotion});
+  // Crisp terminal readouts sit over the glyph field.
+  const tiny=small?7:8,dim='#6f9a8a';
+  for(let i=0;i<5;i++){const p=geom['flower'+i];label(String(i+1).padStart(2,'0'),p.x,p.y-p.r*1.75,selected===i?'#ffe6f2':'#b98aa5','center',tiny);}
+  label('GLASS '+glass.toFixed(2)+' / BODY '+body.toFixed(2),mix.x,mix.y+mix.r*.99,'#a4d1bb','center',small?8:9);
+  brackets(rain.x,rain.y-rr*.2,rr*1.25,rr*1.75,'#8fe3c9',active==='rain'?.9:.4);label('RAIN '+Math.round(fill*100)+'%',rain.x,rain.y+rr*1.95);gauge(rain.x,rain.y+rr*1.95+5,fill,'#9df2d3');label('↕ DENSITY · ↔ WIND  '+hex(fill),rain.x,rain.y+rr*1.95+22,dim,'center',tiny);
+  brackets(echo.x,echo.y,echo.r*1.35,echo.r*1.2,'#c58fd6',active==='echo'?.9:.4);label('ECHO '+Math.round(amount*100)+'%',echo.x,echo.y+echo.r*1.6);gauge(echo.x,echo.y+echo.r*1.6+5,amount,'#d9a3e6');label('↕ LEVEL · ↔ FEEDBACK  '+hex(feedback/.6),echo.x,echo.y+echo.r*1.6+22,'#9c78a0','center',tiny);
+  brackets(filter.x,filter.y,filter.r*1.45,filter.r*1.45,'#a5ee9e',active==='filter'?.9:.4);label((read('cutoff')/1000).toFixed(1)+' kHz',filter.x,filter.y+filter.r*1.85);gauge(filter.x,filter.y+filter.r*1.85+5,open,'#b8f0a8');label('↕ OPEN · ↔ Q  '+hex(read('resonance')/8),filter.x,filter.y+filter.r*1.85+22,'#7ea276','center',tiny);
+  brackets(decay.x,decay.y+dr*.3,dr*1.3,dr*2.1,'#f3b3d2',active==='decay'?.9:.4);label('DECAY '+dec.toFixed(2)+' / '+release.toFixed(1)+'s',decay.x,decay.y-dr*2.35);gauge(decay.x,decay.y-dr*2.35+5,dec,'#f3b3d2');label('↕ GLASS · ↔ RELEASE',decay.x,decay.y-dr*2.35+22,'#9c7890','center',tiny);
+  for(const {p,n,on,i} of pods){label(n<0?'·':n+1,p.x,p.y-p.r*1.35,on?'#f4ffe4':'#c9a9bd','center',tiny);const control=controls.find(q=>q.key==='step'+i);control.button.dataset.current=on;control.button.setAttribute('aria-label','Memory seed '+(i+1)+': '+(n<0?'rest':'flower '+(n+1))+'. Tap to change; drag up or down.');}
+  label('MEMORY / 16 · TAP OR DRAG SEEDS',w*.43,h*.965,'#8dab95','center',small?7:9);
+  label('REGROW',regrow.x,regrow.y+regrow.r*1.9,'#e5b2cf','center',tiny);
   for(const key of ['rain','echo','filter','decay','mix']){const control=controls.find(q=>q.key===key),val={rain:read('rainDensity'),echo:read('echo'),filter:read('cutoff'),decay:read('roseDecay'),mix:glass}[key];control.button.setAttribute('aria-valuenow',val);control.button.setAttribute('aria-valuetext',key+' '+val.toFixed(2));}
  }
  return{flower,root,get pattern(){return pattern;},setPattern(p){if(Array.isArray(p)&&p.length===16)pattern=p.map(n=>Math.round(clamp(n,-1,4)));},scheduleStep(index,when){events.push({index,when});},
