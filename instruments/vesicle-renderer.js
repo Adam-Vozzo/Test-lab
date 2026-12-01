@@ -1,19 +1,22 @@
 import * as THREE from '../vendor/three.module.min.js';
 import {renderPixelRatio} from '../render-performance.js';
+import {VesicleWorld} from './vesicle-world.js';
 const shellVertex=`varying vec3 n;varying vec3 eye;varying vec3 p;void main(){vec4 v=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);eye=normalize(-v.xyz);p=position;gl_Position=projectionMatrix*v;}`;
-const shellFragment=`uniform vec3 colour;uniform float opacity;uniform float time;varying vec3 n;varying vec3 eye;varying vec3 p;void main(){float rim=pow(1.-abs(dot(normalize(n),normalize(eye))),3.5);float s=pow(max(0.,dot(normalize(n),normalize(vec3(-.6,.8,1.)))),44.);float bands=pow(.5+.5*sin(p.y*8.+sin(p.x*5.+time*.15)),18.)*.04;gl_FragColor=vec4(mix(colour,vec3(.85,1.,1.),s),opacity*(.004+rim*.55+s*.24+bands*rim));}`;
+// The egg is a soap-film membrane: Fresnel rim, thin-film colour, a faint milky
+// cap toward the surface light and two small, sharp reflections.
+const shellFragment=`uniform vec3 colour;uniform float opacity;uniform float time;varying vec3 n;varying vec3 eye;varying vec3 p;void main(){vec3 N=normalize(n),E=normalize(eye);float f=1.-abs(dot(N,E));float rim=pow(f,2.6);vec3 film=.5+.5*cos(6.2832*(f*1.4+p.y*.12+time*.02+vec3(0.,.33,.67)));float cap=smoothstep(.1,1.,N.y)*.07;float key=pow(max(dot(reflect(-normalize(vec3(-.5,.75,.55)),N),E),0.),160.);float fill=pow(max(dot(reflect(-normalize(vec3(.55,-.5,.6)),N),E),0.),40.)*.25;float bands=pow(.5+.5*sin(p.y*8.+sin(p.x*5.+time*.15)),18.)*.05;vec3 c=mix(colour,film,.35)*(rim*1.2+cap+bands*rim)+vec3(1.)*(key+fill);gl_FragColor=vec4(c,opacity*clamp(rim*1.1+cap+key+fill+.02,0.,1.));}`;
 
 export class VesicleRenderer {
  constructor(host,{mobile=false}={}) {
   this.mobile=mobile;this.ready=false;this.resources=[];this.fins=[];this.tendrils=[];
   try {
    this.renderer=new THREE.WebGLRenderer({alpha:true,antialias:!mobile,powerPreference:'high-performance'});
-   this.renderer.setClearColor(0,0);this.renderer.outputColorSpace=THREE.SRGBColorSpace;this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.05;
+   this.renderer.setClearColor(0,0);this.renderer.outputColorSpace=THREE.SRGBColorSpace;this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.08;
    this.el=this.renderer.domElement;this.el.style.cssText='position:absolute;pointer-events:none;z-index:1;';this.el.setAttribute('aria-hidden','true');host.append(this.el);
-   this.scene=new THREE.Scene();this.camera=new THREE.PerspectiveCamera(34,1,.1,30);this.camera.position.set(0,0,5.8);
-   this.scene.add(new THREE.HemisphereLight('#b6e8ff','#301e57',1.25));
-   for(const [colour,intensity,position]of [['#eaffed',3.1,[-3,4,4]],['#44caff',4,[3,-1,-2]],['#ff7eb7',1.5,[-3,-2,-1]]]){const l=new THREE.DirectionalLight(colour,intensity);l.position.set(...position);this.scene.add(l);}
-   this.root=new THREE.Group();this.scene.add(this.root);this.creature=new THREE.Group();this.root.add(this.creature);
+   this.scene=new THREE.Scene();this.camera=new THREE.PerspectiveCamera(34,1,.1,90);this.world=new VesicleWorld(this.scene,{mobile});this.camera.position.set(0,0,5.8);
+   this.scene.add(new THREE.HemisphereLight('#9fdcff','#0c1a3c',.55));
+   for(const [colour,intensity,position]of [['#dff4ff',1.1,[-3,5,2]],['#44caff',3.2,[3,1,-4]],['#ff7eb7',.9,[-3,-2,-1]]]){const l=new THREE.DirectionalLight(colour,intensity);l.position.set(...position);this.scene.add(l);}
+   this.root=new THREE.Group();this.scene.add(this.root);this.heroLight=new THREE.PointLight('#f1fbff',16,4.6,1.4);this.scene.add(this.heroLight);this.creature=new THREE.Group();this.root.add(this.creature);
    const keep=x=>(this.resources.push(x),x);
    this.skin=keep(new THREE.MeshPhysicalMaterial({color:'#80bdc9',roughness:.29,metalness:.15,clearcoat:.85,clearcoatRoughness:.2,iridescence:.65,iridescenceIOR:1.35,iridescenceThicknessRange:[180,420]}));
    // Pigment flecks follow the actual sculpture, rather than a flat screen texture.
@@ -53,7 +56,16 @@ export class VesicleRenderer {
    const pp=[];for(let i=0;i<150;i++){const a=i*2.399,y=((i*17)%149)/149*2.2-1.1,yn=y/1.35,r=(.15+(i%9)/9*.68)*1.02*(1-yn*.12)*Math.sqrt(1-yn*yn);pp.push(Math.cos(a)*r,y,Math.sin(a)*r);}const pg=keep(new THREE.BufferGeometry());pg.setAttribute('position',new THREE.Float32BufferAttribute(pp,3));const pm=keep(new THREE.PointsMaterial({color:'#b8f3de',size:.008,transparent:true,opacity:.45,depthWrite:false}));this.dust=new THREE.Points(pg,pm);this.root.add(this.dust);this.ready=true;
   }catch(error){console.warn('Vesicle WebGL fallback',error);this.renderer?.dispose();this.el?.remove();this.ready=false;}
  }
- resize(rect){if(!this.ready)return;const d=renderPixelRatio(rect.w,rect.h,devicePixelRatio||1,{maxDpr:1.5,maxPixels:this.mobile?550000:1000000}),key=[rect.w,rect.h,d].join(':');if(key!==this.sizeKey){this.sizeKey=key;this.renderer.setPixelRatio(d);this.renderer.setSize(rect.w,rect.h,false);this.camera.aspect=rect.w/rect.h;this.camera.position.z=1.37*1.15/Math.sin(Math.atan(Math.tan(17*Math.PI/180)*Math.min(1,this.camera.aspect)))*1.025;this.camera.updateProjectionMatrix();}Object.assign(this.el.style,{left:rect.x+'px',top:rect.y+'px',width:rect.w+'px',height:rect.h+'px'});}
- draw(t,v,pose,level,reduced){if(!this.ready)return;const motion=reduced?0:v.floatMotion,clock=reduced?0:t;this.skin.color.set(v.creatureColour);this.finMaterial.color.set(v.finColour);this.finMaterial.opacity=.58+level*.16;this.iris.emissiveIntensity=.4+level*1.4;this.shell.uniforms.colour.value.set(v.shellColour);this.shell.uniforms.opacity.value=v.shellOpacity;this.shell.uniforms.time.value=clock;this.root.rotation.set(pose.pitch,pose.yaw,0);this.root.scale.setScalar(v.eggScale);this.creature.position.y=Math.sin(clock*.72)*.04*motion;this.creature.rotation.z=Math.sin(clock*.43)*.06*motion;this.creature.rotation.y=Math.sin(clock*.29)*.2*motion;this.creature.scale.setScalar(1+level*.035);this.head.rotation.z=-.11+Math.sin(clock*.8)*.025*motion;for(const f of this.fins){f.mesh.rotation.y=Math.sin(clock*1.8+f.phase)*.11*motion*(1+level);f.mesh.rotation.x=Math.sin(clock*.9+f.phase)*.045*motion;}this.tendrils.forEach((g,i)=>g.rotation.y=Math.sin(clock*1.1+i)*.13*motion);const blink=!reduced&&Math.sin(clock*.51)>.998?.2:1;this.eyes.forEach(e=>e.scale.y=blink);this.mouth.scale.y=.012*(1+level*2);this.light.opacity=.65+level*.35;this.dust.rotation.y=clock*.035*motion;this.renderer.render(this.scene,this.camera);}
- dispose(){for(const resource of this.resources)resource.dispose?.();this.renderer?.dispose();this.renderer?.forceContextLoss();this.el?.remove();this.resources.length=0;}
+ /** The canvas covers the whole stage; the egg keeps the size it had inside `egg`. */
+ resize(stage,egg,field){if(!this.ready)return;const d=renderPixelRatio(stage.w,stage.h,devicePixelRatio||1,{maxDpr:1.5,maxPixels:this.mobile?700000:1500000}),key=[stage.w,stage.h,d,egg.x,egg.y,egg.w,egg.h,field.x,field.y].join(':');if(key===this.sizeKey)return;this.sizeKey=key;
+  const half=Math.tan(17*Math.PI/180),fit=1.37*1.15/Math.sin(Math.atan(half*Math.min(1,egg.w/egg.h)))*1.025,distance=fit*stage.h/egg.h;
+  this.renderer.setPixelRatio(d);this.renderer.setSize(stage.w,stage.h,false);this.camera.aspect=stage.w/stage.h;this.camera.position.z=distance;this.camera.updateProjectionMatrix();
+  this.distance=distance;this.unit=(stage.h/2)/(half*distance);this.stage=stage;
+  const [ex,ey]=this.toWorld(egg.x+egg.w/2,egg.y+egg.h/2),[fx,fy]=this.toWorld(field.x,field.y);this.root.position.set(ex,ey,0);this.heroLight.position.set(ex-.9,ey+1.1,2.5);
+  this.world.layout({halfW:stage.w/2/this.unit,halfH:stage.h/2/this.unit,egg:{x:ex,y:ey},field:{x:fx,y:fy},distance});
+  Object.assign(this.el.style,{left:'0px',top:'0px',width:stage.w+'px',height:stage.h+'px'});}
+ /** Stage pixels to world units on the z=0 plane, or on a nearer/farther plane that projects to the same pixel. */
+ toWorld(px,py,z=0){const k=1-z/this.distance;return [(px-this.stage.w/2)/this.unit*k,-(py-this.stage.h/2)/this.unit*k,z];}
+ draw(t,v,pose,level,reduced,state){if(!this.ready)return;const motion=reduced?0:v.floatMotion,clock=reduced?0:t;this.skin.color.set(v.creatureColour);this.finMaterial.color.set(v.finColour);this.finMaterial.opacity=.58+level*.16;this.iris.emissiveIntensity=.4+level*1.4;this.shell.uniforms.colour.value.set(v.shellColour);this.shell.uniforms.opacity.value=v.shellOpacity;this.shell.uniforms.time.value=clock;this.root.rotation.set(pose.pitch,pose.yaw,0);this.root.scale.setScalar(v.eggScale);this.creature.position.y=Math.sin(clock*.72)*.04*motion;this.creature.rotation.z=Math.sin(clock*.43)*.06*motion;this.creature.rotation.y=Math.sin(clock*.29)*.2*motion;this.creature.scale.setScalar(1+level*.035);this.head.rotation.z=-.11+Math.sin(clock*.8)*.025*motion;for(const f of this.fins){f.mesh.rotation.y=Math.sin(clock*1.8+f.phase)*.11*motion*(1+level);f.mesh.rotation.x=Math.sin(clock*.9+f.phase)*.045*motion;}this.tendrils.forEach((g,i)=>g.rotation.y=Math.sin(clock*1.1+i)*.13*motion);const blink=!reduced&&Math.sin(clock*.51)>.998?.2:1;this.eyes.forEach(e=>e.scale.y=blink);this.mouth.scale.y=.012*(1+level*2);this.light.opacity=.65+level*.35;this.dust.rotation.y=clock*.035*motion;if(state)this.world.update(t,level,reduced,state,v);this.renderer.render(this.scene,this.camera);}
+ dispose(){this.world?.dispose();for(const resource of this.resources)resource.dispose?.();this.renderer?.dispose();this.renderer?.forceContextLoss();this.el?.remove();this.resources.length=0;}
 }

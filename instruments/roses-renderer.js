@@ -4,7 +4,7 @@ import {buildRoseGeometry,ROSE_CENTRES} from './roses-geometry.js';
 export {ROSE_CENTRES} from './roses-geometry.js';
 // A fixed 5×7 bitmap alphabet keeps one-pixel strokes and open counters intact
 // on iOS as well as desktop. Glyphs are ordered by ink coverage, not font order.
-const GLYPH_ROWS={
+export const GLYPH_ROWS={
  '.':[0,0,0,0,0,0,4],':':[0,4,4,0,4,4,0],'-':[0,0,0,14,0,0,0],
  '/':[1,2,2,4,8,8,16],'\\':[16,8,8,4,2,2,1],'|':[4,4,4,4,4,4,4],
  '+':[0,4,4,31,4,4,0],'=':[0,0,31,0,31,0,0],'<':[2,4,8,16,8,4,2],'>':[8,4,2,1,2,4,8],

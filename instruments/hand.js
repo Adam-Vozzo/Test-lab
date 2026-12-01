@@ -152,8 +152,33 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
     // Concentric construction circles and radial dimensions remain part of the paper drawing.
     c.setLineDash([2,4]);c.strokeStyle=rgba(ink,.25);for(const f of [.56,.76,1.08]){c.beginPath();c.ellipse(cx,cy,rad*f,rad*.84*f,-.17,0,TAU);c.stroke();}c.setLineDash([]);
   }
+  // The left sheet is an intaglio print: laid paper, the bevelled impression of
+  // the copper plate, a film of plate tone inside it and the printer's pencil notes.
+  const plate=document.createElement('canvas'),plateContext=plate.getContext('2d');let plateKey='';
+  function drawPlate(r,v){
+    const key=[Math.round(r.w),Math.round(r.h),surface.dpr,v.paper,v.ink].join('|');
+    if(key!==plateKey){plateKey=key;plate.width=Math.max(1,Math.round(r.w*surface.dpr));plate.height=Math.max(1,Math.round(r.h*surface.dpr));const g=plateContext,w=r.w,h=r.h;g.setTransform(surface.dpr,0,0,surface.dpr,0,0);
+      g.fillStyle=v.paper;g.fillRect(0,0,w,h);
+      // Laid paper: close wire lines crossed by wider chain lines, plus fibre.
+      for(let y=0;y<h;y+=2){g.fillStyle=`rgba(110,90,60,${.018+.014*seed(y)})`;g.fillRect(0,y,w,.8);}for(let x=w*.07;x<w;x+=Math.max(34,w*.085)){g.fillStyle='rgba(110,90,60,.06)';g.fillRect(x,0,1.4,h);g.fillStyle='rgba(255,255,255,.3)';g.fillRect(x+1.4,0,.8,h);}
+      for(let i=0;i<1800;i++){const x=seed(i)*w,y=seed(i+991)*h,a=seed(i+77)*Math.PI,len=1+seed(i+313)*4;g.strokeStyle=i%4?'rgba(90,70,45,.06)':'rgba(255,255,255,.35)';g.lineWidth=.5;g.beginPath();g.moveTo(x,y);g.lineTo(x+Math.cos(a)*len,y+Math.sin(a)*len);g.stroke();}
+      // Age: warm edges and a few foxing spots.
+      const age=g.createRadialGradient(w*.5,h*.45,Math.min(w,h)*.3,w*.5,h*.5,Math.hypot(w,h)*.62);age.addColorStop(0,'rgba(150,110,60,0)');age.addColorStop(1,'rgba(150,110,60,.2)');g.fillStyle=age;g.fillRect(0,0,w,h);
+      for(let i=0;i<9;i++){const x=seed(i+5)*w,y=seed(i+15)*h,rad=2+seed(i+25)*7,f=g.createRadialGradient(x,y,0,x,y,rad);f.addColorStop(0,'rgba(150,100,50,.2)');f.addColorStop(1,'rgba(150,100,50,0)');g.fillStyle=f;g.fillRect(x-rad,y-rad,rad*2,rad*2);}
+      // Plate mark: the press leaves a bevelled rectangle, lit on the far edges and shadowed on the near ones, holding a faint tone of wiped ink.
+      const m=Math.max(9,Math.min(w,h)*.022),px=m,py=m,pw=w-m*2,ph=h-m*2-Math.max(8,h*.022);
+      g.fillStyle=rgba(v.ink,.035);g.beginPath();g.roundRect(px,py,pw,ph,5);g.fill();
+      const tone=g.createLinearGradient(px,py,px+pw,py+ph);tone.addColorStop(0,rgba(v.ink,.05));tone.addColorStop(.5,rgba(v.ink,0));tone.addColorStop(1,rgba(v.ink,.07));g.fillStyle=tone;g.fill();
+      g.lineWidth=2.4;g.strokeStyle='rgba(70,50,30,.28)';g.beginPath();g.moveTo(px,py+ph);g.lineTo(px,py+5);g.quadraticCurveTo(px,py,px+5,py);g.lineTo(px+pw,py);g.stroke();
+      g.strokeStyle='rgba(255,255,255,.75)';g.beginPath();g.moveTo(px+pw,py);g.lineTo(px+pw,py+ph-5);g.quadraticCurveTo(px+pw,py+ph,px+pw-5,py+ph);g.lineTo(px,py+ph);g.stroke();
+      g.lineWidth=.7;g.strokeStyle=rgba(v.ink,.3);g.beginPath();g.roundRect(px+1.5,py+1.5,pw-3,ph-3,4);g.stroke();
+      // Printer's pencil notes below the plate.
+      g.fillStyle='rgba(70,70,80,.6)';g.font=`italic ${Math.max(8,Math.min(11,w*.02))}px Georgia,"Times New Roman",serif`;g.textBaseline='alphabetic';const by=h-Math.max(3,h*.008);g.textAlign='left';g.fillText('7/21',px+4,by);g.textAlign='center';g.fillText('Etching / Machine — état II',w/2,by);g.textAlign='right';g.fillText('imp.',px+pw-4,by);
+    }
+    c.drawImage(plate,r.x,r.y,r.w,r.h);
+  }
   function drawHand(r,v,t,energy){
-    c.save();c.beginPath();c.rect(r.x,r.y,r.w,r.h);c.clip();c.fillStyle=v.paper;c.fillRect(r.x,r.y,r.w,r.h);
+    c.save();c.beginPath();c.rect(r.x,r.y,r.w,r.h);c.clip();drawPlate(r,v);
     const ink=v.ink, pad=r.w*.045, cx=r.x+r.w*.59,cy=r.y+r.h*.275,rad=Math.min(r.w*.29,r.h*.25),weight=v.gridWeight;
     c.fillStyle=rgba(ink,.045);for(let i=0;i<650;i++)c.fillRect(r.x+seed(i)*r.w,r.y+seed(i+991)*r.h,1,1);
     label(c,'ETCHING  /  NOTE GEOMETRY',r.x+pad,r.y+19,rgba(ink,.7),9);
@@ -181,7 +206,12 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
     for(let i=0;i<16;i++){
       const midi=api.quantize(pattern[i]),height=r.h*(.018+(midi-min)/span*.09),xx=r.x+pad+i*kw+kw*.15,ww=kw*.57,depth=Math.min(8,kw*.24)*v.blockDepth,yy=base-height,active=api.state.playing&&i===step;
       if(machine){const face=c.createLinearGradient(xx,yy,xx+ww,base);face.addColorStop(0,'#ead7ff');face.addColorStop(.4,v.blocks);face.addColorStop(1,active?'#d9fac2':'#9676c0');c.fillStyle=face;c.fillRect(xx,yy,ww,height);c.fillStyle='#f3e6ff';c.beginPath();c.moveTo(xx,yy);c.lineTo(xx+depth,yy-depth);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww,yy);c.closePath();c.fill();c.fillStyle=rgba(v.blocks,.6);c.beginPath();c.moveTo(xx+ww,yy);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww,base);c.closePath();c.fill();for(let sy=yy+2;sy<base;sy+=2.5)line(c,[[xx,sy],[xx+ww,sy]],rgba('#f4e7ff',.45),.5);}
-      else{c.strokeStyle=rgba(v.ink,active?.9:.54);c.lineWidth=v.gridWeight;c.strokeRect(xx,yy,ww,height);line(c,[[xx,yy],[xx+depth,yy-depth],[xx+ww+depth,yy-depth],[xx+ww,yy]],rgba(v.ink,.58),v.gridWeight);line(c,[[xx+ww,base],[xx+ww+depth,base-depth],[xx+ww+depth,yy-depth]],rgba(v.ink,.58),v.gridWeight);if(active){c.fillStyle=rgba(v.ink,.12);c.fillRect(xx,yy,ww,height);}}
+      else{
+        // Engraved solid: paper-white lit face, cross-hatched shaded side, hatched cast shadow.
+        c.fillStyle=rgba('#fffdf6',.7);c.fillRect(xx,yy,ww,height);c.save();c.beginPath();c.moveTo(xx+ww,yy);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww,base);c.closePath();c.clip();c.strokeStyle=rgba(v.ink,.6);c.lineWidth=.55;for(let h=yy-depth-height;h<base+depth;h+=2.2){c.beginPath();c.moveTo(xx+ww,h+depth);c.lineTo(xx+ww+depth,h);c.stroke();c.beginPath();c.moveTo(xx+ww,h);c.lineTo(xx+ww+depth,h+depth*.6);c.stroke();}c.restore();
+        c.save();c.beginPath();c.moveTo(xx+ww,base);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww+depth+height*.5,base-depth+3);c.lineTo(xx+ww+height*.5,base+3);c.closePath();c.clip();c.strokeStyle=rgba(v.ink,.32);c.lineWidth=.5;for(let h=-20;h<60;h+=2.6){c.beginPath();c.moveTo(xx+ww+h,base+4);c.lineTo(xx+ww+h+12,base-depth-2);c.stroke();}c.restore();
+        for(let h=yy+height*.55;h<base;h+=2.4){c.strokeStyle=rgba(v.ink,.1+.22*(h-yy)/height);c.lineWidth=.5;c.beginPath();c.moveTo(xx+1,h);c.lineTo(xx+ww-1,h);c.stroke();}
+        c.strokeStyle=rgba(v.ink,active?.9:.54);c.lineWidth=v.gridWeight;c.strokeRect(xx,yy,ww,height);line(c,[[xx,yy],[xx+depth,yy-depth],[xx+ww+depth,yy-depth],[xx+ww,yy]],rgba(v.ink,.58),v.gridWeight);line(c,[[xx+ww,base],[xx+ww+depth,base-depth],[xx+ww+depth,yy-depth]],rgba(v.ink,.58),v.gridWeight);if(active){c.fillStyle=rgba(v.ink,.12);c.fillRect(xx,yy,ww,height);}}
       if(active){c.fillStyle=machine?'#c9f0a0':v.ink;c.fillRect(xx,base+3,ww,2);}if(kw>25||i%2===0)label(c,api.noteName(midi),xx+ww/2,base+10,machine?'#c3d1ee':rgba(v.ink,.65),Math.max(6,Math.min(8,kw*.25)),'center');
     }
     label(c,'SEQ 16  /  PITCH ↑',r.x+pad,r.y+r.h*.575,machine?rgba(v.electric,.72):rgba(v.ink,.65),7);
@@ -194,7 +224,9 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
       if(machine){
         c.save();c.beginPath();c.rect(k.x+2,k.y+2,k.w-4,k.h-18);c.clip();const font=Math.max(6,Math.min(9,k.w*.18)),columns=Math.max(2,Math.floor((k.w-4)/(font*.62))),rows=Math.floor((k.h-19)/(font+1.2+(1-v.asciiDensity)*2));c.font=`600 ${font}px ui-monospace,monospace`;
         for(let row=0;row<rows;row++){let text='',power=0;for(let col=0;col<columns;col++){const pos=wave.length?(row*43+col*71+k.midi*97)%wave.length:0,n=peak>.009?clamp((wave[pos]||0)/peak*v.signalScale/8,-1,1):0,d=peak>.009?clamp(((wave[(pos+17)%wave.length]||0)-(wave[pos]||0))/peak,-1,1):0;power+=Math.abs(n);text+=peak>.009?chars[Math.floor(clamp((n+1)*.42+(d+1)*.08,0,.999)*chars.length)]:' ';}power/=columns;if(peak<=.009)text=[api.noteName(k.midi),hz(k.midi).toFixed(1),'M'+k.midi,'A'+api.state.sound.attack.toFixed(2),'R'+api.state.sound.release.toFixed(2)][row%5].slice(0,columns);if(gated&&power>.4){c.fillStyle=rgba('#9dc94e',.18);c.fillRect(k.x+2,k.y+2+row*(font+1.2),k.w-4,font+1);c.fillStyle='#d4f59e';}else c.fillStyle=rgba('#e2e4ed',peak>.009?.48+power*.4:.28);c.fillText(text,k.x+3,k.y+font+3+row*(font+1.2));}c.restore();
-      }else{c.fillStyle=k.black?rgba(v.paper,.5):rgba(ink,.22);c.beginPath();for(let j=0;j<Math.floor((k.black?150:220)*v.stipple);j++)c.rect(k.x+seed(j*7+k.midi)*k.w,k.y+seed(j*5+k.midi+500)*k.h,.65,.65);c.fill();}
+      }else{c.fillStyle=k.black?rgba(v.paper,.5):rgba(ink,.22);c.beginPath();for(let j=0;j<Math.floor((k.black?150:220)*v.stipple);j++)c.rect(k.x+seed(j*7+k.midi)*k.w,k.y+seed(j*5+k.midi+500)*k.h,.65,.65);c.fill();
+        // Burin lines: a shaded right edge and a darkening toward the key's front.
+        c.save();c.beginPath();c.rect(k.x,k.y,k.w,k.h);c.clip();c.strokeStyle=k.black?rgba(v.paper,.28):rgba(ink,.3);c.lineWidth=.5;const edge=Math.max(3,k.w*.14);for(let h=k.y;h<k.y+k.h;h+=2.3){c.beginPath();c.moveTo(k.x+k.w-edge*(.4+.6*seed(h+k.midi)),h);c.lineTo(k.x+k.w,h);c.stroke();}for(let h=k.y+k.h*.8;h<k.y+k.h;h+=1.9){c.beginPath();c.moveTo(k.x,h);c.lineTo(k.x+k.w*(.3+.7*(h-k.y-k.h*.8)/(k.h*.2)),h);c.stroke();}if(level>.01){c.fillStyle=k.black?rgba(v.paper,level*.25):rgba(ink,level*.16);c.fillRect(k.x,k.y,k.w,k.h);}c.restore();}
       if(level>.01){c.fillStyle=machine?'#ceef9a':k.black?v.paper:v.ink;c.fillRect(k.x+2,k.y+k.h-3,(k.w-4)*level,1.5);}label(c,api.noteName(k.midi),k.x+k.w/2,k.y+k.h-9,machine?'#d1dbf2':k.black?v.paper:v.ink,Math.max(6,Math.min(9,k.w*.2)),'center');
     }
   }

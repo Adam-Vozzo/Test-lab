@@ -326,3 +326,13 @@ test('Receiver Hold, arp, scheduled onset and cancellation own every noise and t
  const voice=f.audio.pulse('future',67,{release:.1},f.now+.2,.1);assert.ok(voice.receiver.sources.every(s=>s.stopped===voice.stopAt));assert.equal(f.audio.snapshot().voices.length,0);
  f.advance(.24);assert.equal(f.audio.snapshot().voices[0].id,'future');f.advance(.25);assert.equal(f.audio._voices.length,0);assert.ok(voice.nodes.every(n=>n.disconnected));await f.audio.dispose();
 });
+
+test('output trim level-matches an instrument ahead of the compressor and survives mute',async()=>{
+  const f=fixture();f.audio.setOutputTrim(6);await f.audio.start();
+  const gain=f.audio.output.gain,last=()=>gain.events?.at(-1)?.value??gain.value;
+  assert.ok(Math.abs(gain.value-10**(6/20))<1e-6||Math.abs(last()-10**(6/20))<1e-6);
+  f.audio.setOutputTrim(-6);assert.ok(Math.abs(last()-10**(-6/20))<1e-6);
+  f.audio.panic();assert.equal(last(),0);f.audio.setOutputTrim(-6);assert.equal(last(),0);
+  f.audio.setOutputTrim(99);assert.ok(Math.abs(f.audio._trim-10**(24/20))<1e-6);
+  await f.audio.dispose();
+});

@@ -1,7 +1,7 @@
 /* Only DUO's explicit static shell is cached. Account and authentication routes
    are deliberately outside this worker's fetch handling. */
 const CACHE_PREFIX = 'duo-ember-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}20261118-collection-v42`;
+const CACHE_NAME = `${CACHE_PREFIX}20261201-collection-v43`;
 const BASE = new URL('./', self.location.href);
 const ASSETS = [
   'index.html', 'style.css', 'app.js', 'audio.js', 'ring.js',
@@ -11,13 +11,13 @@ const ASSETS = [
   'instrument-layout.js', 'range-scrub.js', 'viewport-fit.js', 'render-performance.js', 'scene-postprocess.js', 'wavetable.js',
   'instrument-menu.js', 'instrument-menu.css', 'instruments/catalog.js', 'instruments/kit.js', 'instruments/appearance-migration.js',
   'instruments/relay.js', 'instruments/relay-renderer.js', 'relay-voice.js', 'instruments/cellular.js', 'instruments/census.js',
-  'instruments/swarm.js', 'instruments/graticule.js', 'instruments/waveform.js',
+  'instruments/swarm.js', 'instruments/swarm-pcb.js', 'instruments/graticule.js', 'instruments/graticule-console.js', 'instruments/waveform.js',
   'instruments/geo.js', 'instruments/hand.js', 'instruments/structure.js', 'instruments/granular.js',
-  'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/phase-volume.js',
+  'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/phase-volume.js', 'instruments/phase-crystal.js',
   'instruments/milkdrop.js', 'instruments/milkdrop-renderer.js',
   'instruments/receiver.js', 'instruments/receiver-renderer.js', 'receiver-voice.js',
-  'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js',
-  'instruments/roses-overgrowth.js', 'instruments/roses-garden.js', 'instruments/roses.js', 'instruments/roses-renderer.js', 'instruments/roses-geometry.js', 'roses-voice.js',
+  'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js', 'instruments/vesicle-scenery.js', 'instruments/vesicle-world.js',
+  'instruments/roses-overgrowth.js', 'instruments/roses-garden.js', 'instruments/roses-ascii.js', 'instruments/roses.js', 'instruments/roses-renderer.js', 'instruments/roses-geometry.js', 'roses-voice.js',
   'instruments/crawl.js', 'instruments/crawl-world.js', 'instruments/crawl-renderer.js', 'instruments/crawl-habitat.js', 'instruments/crawl-audio.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'
 ].map(path => new URL(path, BASE).href);

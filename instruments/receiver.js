@@ -7,7 +7,7 @@ export const definition={
  id:'receiver',name:'Receiver',layoutMode:'single',commonSoundControls:false,keyboardNotes:true,
  theme:{bg:'#060b0e',fg:'#c4cfce',accent:'#b9cccb',muted:'#849698'},
  defaultSound:{waveform:'receiver',sideband:.34,spread:.22,air:.045,drift:.22,bandwidth:.68,attack:.045,decay:.45,sustain:.72,release:1.35,gain:.72,cutoff:10000,resonance:.65,echo:.2,delayTime:.29,feedback:.24,glide:.07,detune:0,pan:0,expression:.8,gate:1.25,scanRate:'2'},
- defaultAppearance:{screenColour:'#293b43',phosphorColour:'#c6d0c8',exposure:1,grain:.19,grainScale:1,scanlines:.34,curvature:.65,edgeShade:.8,phosphorHalo:.65,phosphorSoftness:.5,rasterDrift:.5,markScale:1,markContrast:.98,trailLength:.5,targetDrift:.45,driftRate:.45,readoutScale:1,readoutContrast:.95,railContrast:.7,railDensity:1},
+ defaultAppearance:{screenColour:'#293b43',phosphorColour:'#c6d0c8',exposure:1,grain:.19,grainScale:1,scanlines:.34,curvature:.65,edgeShade:.8,phosphorHalo:.65,waterfall:.6,phosphorSoftness:.5,rasterDrift:.5,markScale:1,markContrast:.98,trailLength:.5,targetDrift:.45,driftRate:.45,readoutScale:1,readoutContrast:.95,railContrast:.7,railDensity:1},
  soundControls:[
   range('sideband','Sideband level',0,1,.01,'Receiver','Balance of warm sideband harmonics around the tuned fundamental.'),
   range('spread','Sideband spacing',0,1,.01,'Receiver','Symmetric tuning offset of the sidebands, adding slow interference beats.'),
@@ -38,6 +38,7 @@ export const definition={
   range('rasterDrift','Raster movement',0,1,.05,'Screen','Slow movement of the faint exposure band through the display.'),
   {key:'phosphorColour',label:'Phosphor colour',kind:'color',section:'Phosphor',description:'Colour of tracking marks, calibration scales and readouts.'},
   range('phosphorHalo','Phosphor halation',0,1,.05,'Phosphor','Local light spread immediately around bright tracking marks and scales.'),
+  range('waterfall','Spectral waterfall',0,1,.05,'Phosphor','Strength of the received spectrum drifting down the glass behind the marks.'),
   range('phosphorSoftness','Phosphor softness',0,1,.05,'Phosphor','Soft duplicate edge around the raster lettering and tracking marks.'),
   range('markScale','Target size',.65,1.8,.05,'Tracking','Size of target diamonds and acquisition brackets; touch targets remain generous.'),
   range('markContrast','Target contrast',.3,1,.05,'Tracking','Brightness of the five target markers and the tuning crosshair.'),
@@ -125,7 +126,7 @@ export function mount(host,api){
  }
  return{
   frame(t,dt){if(destroyed||!gate.due(t*1000))return;dt=Math.min(.1,time?t-time:dt);time=t;surface.resize();const l=getLayout(),v=getAppearance(),snap=api.audio.snapshot(),points=poses();
-   renderer.draw(c,l,v,t,api.reducedMotion);let target={...cursor};activeBeacon=-1;
+   renderer.draw(c,l,v,t,api.reducedMotion,snap.frequency);let target={...cursor};activeBeacon=-1;
    const strengths=Array(5).fill(0),voices=snap.voices.filter(v=>v.level>.001).sort((a,b)=>b.started-a.started);lastNote=voices.length?voices[0].midi:api.quantize(receiverMapping(cursor.x,cursor.y,api.state.scale).degree,-1);
    if(!contacts.size&&!api.state.playing&&voices.length){const origin=provenance.get(voices[0].id);if(origin)target={x:origin.x,y:origin.y};else{const count=(api.state.scale==='chromatic'?12:api.state.scale==='pentatonic'?5:7)*2;let best=0;for(let i=1;i<=count;i++)if(Math.abs(api.quantize(i,-1)-lastNote)<Math.abs(api.quantize(best,-1)-lastNote))best=i;target={x:best/count,y:cursor.y};}}
    for(const voice of voices){const scan=/^receiver-scan-(\d)$/.exec(voice.id),p=scan?{...beacons[Number(scan[1])],index:Number(scan[1])}:provenance.get(voice.id);if(!p)continue;if(p.index>=0)strengths[p.index]=Math.max(strengths[p.index],clamp(voice.level*1.5));}
