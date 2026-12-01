@@ -16,7 +16,7 @@ const ASSETS = [
   'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/phase-volume.js',
   'instruments/milkdrop.js', 'instruments/milkdrop-renderer.js',
   'instruments/receiver.js', 'instruments/receiver-renderer.js', 'receiver-voice.js',
-  'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js', 'instruments/vesicle-scenery.js',
+  'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js', 'instruments/vesicle-scenery.js', 'instruments/vesicle-world.js',
   'instruments/roses-overgrowth.js', 'instruments/roses-garden.js', 'instruments/roses-ascii.js', 'instruments/roses.js', 'instruments/roses-renderer.js', 'instruments/roses-geometry.js', 'roses-voice.js',
   'instruments/crawl.js', 'instruments/crawl-world.js', 'instruments/crawl-renderer.js', 'instruments/crawl-habitat.js', 'instruments/crawl-audio.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'

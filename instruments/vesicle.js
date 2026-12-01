@@ -2,13 +2,13 @@ import {TAU,clamp,lerp,rgba,createSurface,bindPointers,label,line,seeded} from '
 import {splitLayout} from '../instrument-layout.js';
 import {signalRenderProfile,renderPixelRatio,createFrameGate} from '../render-performance.js';
 import {VesicleRenderer} from './vesicle-renderer.js';
-import {seaPalette,paintBackdrop,createGrain,celBubble,drawCurrents,drawVortex,drawPolyp,drawJelly,drawVent,drawCapsule,plate} from './vesicle-scenery.js';
+import {mix,seaPalette,paintBackdrop,createGrain,celBubble,drawCurrents,drawVortex,drawPolyp,drawJelly,drawVent,drawCapsule,plate} from './vesicle-scenery.js';
 const range=(key,label,min,max,step,section,description,unit='')=>({key,label,min,max,step,section,description,unit});
 export const definition={
  id:'vesicle',name:'Vesicle',commonSoundControls:false,keyboardNotes:true,
- theme:{bg:'#0a2452',fg:'#dbe9f6',accent:'#9fe6f5',muted:'#8aa5cc'},
+ theme:{bg:'#051a2c',fg:'#d5e8f2',accent:'#8fe6f5',muted:'#6f93ab'},
  defaultSound:{waveform:'sine',attack:.006,decay:.23,sustain:.06,release:1.1,cutoff:4600,resonance:.7,gain:.55,ratio:2.01,index:.68,echo:.22,delayTime:.31,feedback:.25,glide:.06,detune:2,bubbleSize:1,bubbleRise:.52,bubbleInterval:'2',currentStrength:.45},
- defaultAppearance:{creatureColour:'#80bdc9',finColour:'#75a0cf',shellColour:'#75cbea',shellOpacity:.8,eggScale:1,floatMotion:1,bubbleOpacity:.9,seaLight:'#9ab6cf',seaDeep:'#1a5aa3',causticLight:.5,architecture:.8,filmGrain:.5,guideContrast:.9},
+ defaultAppearance:{creatureColour:'#80bdc9',finColour:'#75a0cf',shellColour:'#75cbea',shellOpacity:.8,eggScale:1,floatMotion:1,bubbleOpacity:.9,seaLight:'#4f9cc0',seaDeep:'#082841',causticLight:.55,depthFog:.6,architecture:.8,filmGrain:.35,guideContrast:.9},
  soundControls:[
   range('bubbleSize','Bubble size',.55,1.5,.05,'Bubbles','Size of newly released bubbles. Larger bubbles sound a lower register.','×'),
   range('currentStrength','Current strength',0,1,.01,'Bubbles','Strength of the rotating current; changes bubble drift and stereo spread.'),
@@ -30,10 +30,11 @@ export const definition={
   range('shellOpacity','Egg reflections',0,1,.05,'Egg','Strength of the Fresnel rim and reflections. Zero hides the membrane.'),
   range('eggScale','Egg scale',.65,1.15,.05,'Egg','Size of the egg and creature inside the left surface.','×'),
   range('bubbleOpacity','Bubble opacity',.2,1,.05,'Bubbles','Visibility of the drifting bubbles and their highlights.'),
-  {key:'seaLight',label:'Surface water',kind:'color',section:'Sea',description:'Pale colour of the sunlit water near the surface.'},
-  {key:'seaDeep',label:'Deep water',kind:'color',section:'Sea',description:'Saturated colour of the deep water, reef and ink lines.'},
+  {key:'seaLight',label:'Surface light',kind:'color',section:'Sea',description:'Colour of the lit water falling from the surface.'},
+  {key:'seaDeep',label:'Deep water',kind:'color',section:'Sea',description:'Colour of the deep water that distant structures fade into.'},
   range('causticLight','Sunlight',0,1,.05,'Sea','Strength of the light shafts falling from the surface.'),
-  range('architecture','Ruins',0,1,.05,'Sea','Presence of the arches, hatch, conduits and cables behind the water.'),
+  range('depthFog','Depth haze',0,1,.05,'Sea','How quickly the nave and apse fade into the water with distance.'),
+  range('architecture','Painted ruins',0,1,.05,'Sea','Presence of the painted ruins when the 3D scene is unavailable.'),
   range('filmGrain','Film grain',0,1,.05,'Sea','Amount of animated film grain over the whole picture.'),
   range('guideContrast','Label contrast',.1,1,.05,'Readouts','Opacity of the name plates and readouts.')
  ]
@@ -49,7 +50,7 @@ export function mount(host,api){
  const nodes=r=>['currentStrength','ratio','echo'].map((key,i)=>({key,x:r.x+r.w*[.20,.77,.84][i],y:r.y+r.h*[.35,.27,.60][i],r:Math.max(20,Math.min(r.w*.1,r.h*.085)),min:[0,.5,0][i],max:[1,4,.45][i],name:['CURRENT','HARMONICS','ECHO'][i]}));
  const modeButtons=r=>['1','2','4','8'].map((value,i)=>({value,x:r.x+20+i*(r.w-40)/4,y:r.y+26,w:(r.w-48)/4,h:24}));
  const specimens=r=>['bubbleSize','index','release'].map((key,i)=>({key,x:r.x+r.w*[.19,.52,.64][i],y:r.y+r.h*[.80,.60,.90][i],r:Math.min(r.w*[.12,.18,.12][i],r.h*[.08,.12,.065][i]),w:r.w*[.30,.39,.60][i],h:r.h*[.20,.27,.17][i],min:[.55,0,.15][i],max:[1.5,3,3][i],name:['INFLATE','STRETCH','DISSIPATE'][i]}));
- function resize(){const rect=surface.canvas.getBoundingClientRect(),w=Math.max(1,rect.width),h=Math.max(1,rect.height),d=renderPixelRatio(w,h,devicePixelRatio||1,{maxDpr:1.5,maxPixels:profile.mobile?850000:1500000});if(surface.canvas.width!==Math.round(w*d)||surface.canvas.height!==Math.round(h*d)){surface.canvas.width=Math.round(w*d);surface.canvas.height=Math.round(h*d);c.setTransform(d,0,0,d,0,0);}Object.assign(surface,{width:w,height:h,dpr:d});const l=layout();renderer.resize({...l.left,y:l.left.y+20,h:Math.max(20,l.left.h-45)});}
+ function resize(){const rect=surface.canvas.getBoundingClientRect(),w=Math.max(1,rect.width),h=Math.max(1,rect.height),d=renderPixelRatio(w,h,devicePixelRatio||1,{maxDpr:1.5,maxPixels:profile.mobile?850000:1500000});if(surface.canvas.width!==Math.round(w*d)||surface.canvas.height!==Math.round(h*d)){surface.canvas.width=Math.round(w*d);surface.canvas.height=Math.round(h*d);c.setTransform(d,0,0,d,0,0);}Object.assign(surface,{width:w,height:h,dpr:d});const l=layout(),f=field(l.right);renderer.resize({x:0,y:0,w,h},{...l.left,y:l.left.y+20,h:Math.max(20,l.left.h-45)},{x:f.x+f.w/2,y:f.y+f.h/2});}
  surface.resize=resize;resize();
  function addBubble(side,x,y,degree,size=api.state.sound.bubbleSize){const b={id:serial++,side,x,y,r:(.022+random()*.025)*size,vx:(random()-.5)*(side===0?.12:.018),vy:.06+api.state.sound.bubbleRise*.1,degree,age:0,life:7,pop:0,phase:random()*TAU};bubbles.push(b);if(bubbles.length>56)bubbles.shift();return b;}
  for(let i=0;i<16;i++){const b=addBubble(i<3?0:1,.08+random()*.84,.12+random()*.78,Math.round(random()*14),.65+random()*.45);b.age=random()*3;}
@@ -76,24 +77,25 @@ export function mount(host,api){
   cancel(p){if(contacts.get(p.id)?.sounding)(api.noteCancel||api.noteOff)('vesicle-touch-'+p.id);contacts.delete(p.id);}
  });
  const grain=createGrain(),snow=Array.from({length:46},()=>({x:random(),y:random(),s:.6+random()*1.5,v:.004+random()*.012,p:random()*TAU}));let grainPattern=null,grainTick=0,grainX=0,grainY=0;
- function drawBackground(v,t){const w=surface.width,h=surface.height,{left,right}=layout(),key=[w,h,surface.dpr,v.seaLight,v.seaDeep,v.causticLight,v.architecture,left.x,left.w,right.x,right.w].join('|');
-  if(key!==lastSize){lastSize=key;background.width=Math.round(w*surface.dpr);background.height=Math.round(h*surface.dpr);bc.setTransform(surface.dpr,0,0,surface.dpr,0,0);paintBackdrop(bc,w,h,left,right,v);}
+ function drawBackground(v,t){const w=surface.width,h=surface.height,{left,right}=layout(),key=[w,h,surface.dpr,v.seaLight,v.seaDeep,v.causticLight,v.architecture,left.x,left.w,right.x,right.w,renderer.ready].join('|');
+  if(key!==lastSize){lastSize=key;background.width=Math.round(w*surface.dpr);background.height=Math.round(h*surface.dpr);bc.setTransform(surface.dpr,0,0,surface.dpr,0,0);if(renderer.ready){const g=bc.createRadialGradient(w*.12,-h*.25,0,w*.12,-h*.25,Math.hypot(w,h)*1.05);g.addColorStop(0,mix(v.seaLight,'#ffffff',.3));g.addColorStop(.28,v.seaLight);g.addColorStop(.72,v.seaDeep);g.addColorStop(1,mix(v.seaDeep,'#000008',.55));bc.fillStyle=g;bc.fillRect(0,0,w,h);}else paintBackdrop(bc,w,h,left,right,v);}
+  if(renderer.ready)return;
   // Moving light shafts and drifting sediment keep the painted water alive.
   for(let i=0;i<4;i++){const x=w*(-.08+i*.23)+Math.sin(t*.07+i*1.9)*w*.07,spread=w*(.035+.02*Math.sin(t*.11+i)),g=c.createLinearGradient(0,0,0,h*.9);g.addColorStop(0,rgba('#ffffff',v.causticLight*.2));g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;c.beginPath();c.moveTo(x,0);c.lineTo(x+spread,0);c.lineTo(x+spread*2.4+h*.42,h);c.lineTo(x+h*.42,h);c.fill();}
   for(const m of snow){const y=(m.y+t*m.v)%1,x=m.x+Math.sin(t*.25+m.p)*.012;c.fillStyle=rgba('#ffffff',.26+.22*Math.sin(m.p+t*.7));c.fillRect(x*w,y*h,m.s,m.s);}
  }
  function drawGrain(v,t){if(!(v.filmGrain>0))return;grainPattern||=c.createPattern(grain,'repeat');if(!api.reducedMotion&&t-grainTick>.075){grainTick=t;grainX=Math.floor(random()*160);grainY=Math.floor(random()*160);}c.save();c.globalAlpha=v.filmGrain*.42;c.translate(grainX,grainY);c.fillStyle=grainPattern;c.fillRect(-160,-160,surface.width+320,surface.height+320);c.restore();}
- function bubble(b,v,p){const r=b.side?field(layout().right):layout().left,x=r.x+b.x*r.w,y=r.y+b.y*r.h,rad=Math.max(2,b.r*Math.min(r.w,r.h)*(b.side?1:.55)),fade=clamp(1-b.age/b.life)*clamp(b.age*4)*v.bubbleOpacity*(b.side?1:.75),wobble=api.reducedMotion?0:Math.sin(time*2.2+b.phase)*rad*.05;
-  c.save();c.beginPath();c.rect(r.x,r.y+(b.side?0:25),r.w,r.h-(b.side?0:55));c.clip();celBubble(c,x,y,rad+wobble,{alpha:b.pop?clamp(1-b.pop):fade,pop:b.pop||0});if(b.side&&rad>5&&!b.pop)label(c,api.noteName(api.quantize(b.degree)),x+rad+5,y,rgba(p.ink,fade*.75*v.guideContrast),8);c.restore();
+ function bubble(b,v,p,flat,world){const r=b.side?field(layout().right):layout().left,x=r.x+b.x*r.w,y=r.y+b.y*r.h,rad=Math.max(2,b.r*Math.min(r.w,r.h)*(b.side?1:.55)),fade=clamp(1-b.age/b.life)*clamp(b.age*4)*v.bubbleOpacity*(b.side?1:.75),wobble=api.reducedMotion?0:Math.sin(time*2.2+b.phase)*rad*.05;
+  c.save();c.beginPath();c.rect(r.x,r.y+(b.side?0:25),r.w,r.h-(b.side?0:55));c.clip();if(flat)celBubble(c,x,y,rad+wobble,{alpha:b.pop?clamp(1-b.pop):fade,pop:b.pop||0});else world.push({x,y,rad:(rad+wobble)*(b.pop?1+b.pop*1.2:1),alpha:b.pop?clamp(1-b.pop)*fade:fade,side:b.side,phase:b.phase});if(b.side&&rad>5&&!b.pop)label(c,api.noteName(api.quantize(b.degree)),x+rad+5,y,flat?rgba(p.ink,fade*.75*v.guideContrast):rgba('#d8f3ff',fade*.7*v.guideContrast),8);c.restore();
  }
- function drawControls(v,snap,p){
+ function drawControls(v,snap,p,flat,state){
   const {left,right}=layout(),f=field(right),contrast=v.guideContrast,level=clamp(snap.rms*8),clock=api.reducedMotion?0:time,cx=f.x+current.x*f.w,cy=f.y+current.y*f.h;
   plate(c,'VESICLE / CULTURE 01',left.x+16,left.y+14,p,{alpha:contrast,align:'left',size:9});plate(c,api.noteName(lastNote),left.x+16,left.y+left.h-13,p,{alpha:contrast,align:'left',size:11});plate(c,renderer.ready?'MEMBRANE · TOUCH / ORBIT':'2D / WEBGL UNAVAILABLE',left.x+left.w-16,left.y+left.h-13,p,{alpha:contrast*.85,align:'right'});
   // Overhead manifold: four specimen capsules set how often Play releases a bubble.
   const buttons=modeButtons(right),first=buttons[0],final=buttons[3];
-  c.fillStyle=p.steelDark;c.strokeStyle=rgba(p.ink,.85);c.lineWidth=1.4;c.beginPath();c.roundRect(first.x-6,first.y-15,final.x+final.w-first.x+12,7,3);c.fill();c.stroke();c.fillStyle=rgba(p.rim,.55);c.fillRect(first.x-4,first.y-14,final.x+final.w-first.x+8,2);
-  buttons.forEach((b,i)=>{const active=api.state.sound.bubbleInterval===b.value;drawCapsule(c,b,active,clock,p,i);label(c,'1/'+(16/Number(b.value)),b.x+b.w/2,b.y+b.h/2+1,rgba(p.ink,active?1:.8),9,'center');});
-  c.save();c.beginPath();c.rect(f.x,f.y,f.w,f.h+12);c.clip();drawCurrents(c,f,cx,cy,api.state.sound.currentStrength,level,clock);c.restore();
+  if(flat){c.fillStyle=p.steelDark;c.strokeStyle=rgba(p.ink,.85);c.lineWidth=1.4;c.beginPath();c.roundRect(first.x-6,first.y-15,final.x+final.w-first.x+12,7,3);c.fill();c.stroke();c.fillStyle=rgba(p.rim,.55);c.fillRect(first.x-4,first.y-14,final.x+final.w-first.x+8,2);}
+  buttons.forEach((b,i)=>{const active=api.state.sound.bubbleInterval===b.value;if(flat)drawCapsule(c,b,active,clock,p,i);state.capsules.push({b,active});label(c,'1/'+(16/Number(b.value)),b.x+b.w/2,b.y+b.h/2+1,flat?rgba(p.ink,active?1:.8):active?'#062234':'#cfeaf5',9,'center');});
+  if(flat){c.save();c.beginPath();c.rect(f.x,f.y,f.w,f.h+12);c.clip();drawCurrents(c,f,cx,cy,api.state.sound.currentStrength,level,clock);c.restore();}
   // The played position is a ripple on the water.
   for(let i=0;i<3;i++){const phase=(clock*.6+i/3)%1,radius=8+phase*22+dragLight*8;c.strokeStyle=rgba('#ffffff',(1-phase)*(.5+dragLight*.45));c.lineWidth=2.2*(1-phase)+.6;c.beginPath();c.ellipse(cx,cy,radius,radius*.62,0,0,TAU);c.stroke();}
   c.fillStyle='rgba(255,255,255,.95)';c.beginPath();c.arc(cx,cy,2.6,0,TAU);c.fill();
@@ -101,7 +103,8 @@ export function mount(host,api){
   for(const n of nodes(right)){
    const value=api.state.sound[n.key],fraction=clamp((value-n.min)/(n.max-n.min)),held=[...contacts.values()].some(q=>q.kind==='node'&&q.node.key===n.key),shine=held?.8:level*.5;
    c.save();c.translate(n.x,n.y);
-   if(n.key==='currentStrength')drawVortex(c,n.r,fraction,clock,shine,p);
+   state.controls[n.key]={px:n.x,py:n.y,pr:n.r,value,fraction,shine};
+   if(!flat);else if(n.key==='currentStrength')drawVortex(c,n.r,fraction,clock,shine,p);
    else if(n.key==='ratio')drawPolyp(c,n.r,value,fraction,clock,shine,p);
    else for(let k=7;k>=0;k--){const u=k/7;celBubble(c,Math.sin(u*2.3)*n.r*(.3+fraction*1.5),-u*n.r*(.5+fraction),n.r*(.4-u*.24),{alpha:(1-u*.7)*(.8+shine*.2)});}
    plate(c,n.name+' '+value.toFixed(2),0,n.r+15,p,{alpha:contrast});c.restore();
@@ -109,7 +112,9 @@ export function mount(host,api){
   for(const o of specimens(right)){
    const value=api.state.sound[o.key],fraction=clamp((value-o.min)/(o.max-o.min)),held=[...contacts.values()].find(q=>q.kind==='specimen'&&q.organ.key===o.key),pulse=held?.65:level*.4;
    c.save();c.translate(o.x,o.y);
-   if(o.key==='bubbleSize'){const radius=o.r*(.48+fraction*.55);for(let k=0;k<3;k++){const phase=(clock*.25+k/3)%1;c.strokeStyle=rgba('#ffffff',(1-phase)*.3);c.lineWidth=1.2;c.beginPath();c.arc(0,0,radius+3+phase*10,0,TAU);c.stroke();}celBubble(c,0,0,radius*(1+pulse*.05),{alpha:1});plate(c,o.name+' '+value.toFixed(2)+'×',0,-o.r-12,p,{alpha:contrast});}
+   state.controls[o.key]={px:o.x,py:o.y,pr:o.r,pw:o.w,value,fraction,pulse,stretch:held?(held.x-o.x)/o.r:0};
+   if(!flat){plate(c,o.name+' '+value.toFixed(2)+(o.key==='bubbleSize'?'×':o.key==='release'?'s':''),0,-o.r*(o.key==='index'?1.05:1)-12,p,{alpha:contrast});}
+   else if(o.key==='bubbleSize'){const radius=o.r*(.48+fraction*.55);for(let k=0;k<3;k++){const phase=(clock*.25+k/3)%1;c.strokeStyle=rgba('#ffffff',(1-phase)*.3);c.lineWidth=1.2;c.beginPath();c.arc(0,0,radius+3+phase*10,0,TAU);c.stroke();}celBubble(c,0,0,radius*(1+pulse*.05),{alpha:1});plate(c,o.name+' '+value.toFixed(2)+'×',0,-o.r-12,p,{alpha:contrast});}
    else if(o.key==='index'){drawJelly(c,o.r,fraction,held?(held.x-o.x)/o.r:0,clock,pulse,p);plate(c,o.name+' '+value.toFixed(2),0,-o.r*1.05-12,p,{alpha:contrast});}
    else{drawVent(c,-o.w*.33,o.w*(.14+fraction*.62),o.r,clock,pulse,p);plate(c,o.name+' '+value.toFixed(2)+'s',0,-o.r-10,p,{alpha:contrast});}
    c.restore();
@@ -121,7 +126,14 @@ export function mount(host,api){
    for(const b of bubbles){b.age+=dt;if(b.pop)b.pop+=dt*2.8;else if(!api.reducedMotion){b.y-=dt*b.vy;b.x=clamp(b.x+b.vx*dt+Math.sin(t*.8+b.phase)*dt*(.008+api.state.sound.currentStrength*.03)+(b.side?(current.x-b.x)*dt*api.state.sound.currentStrength*.2:0),.02,.98);}if(b.y<.04&&!b.pop)b.pop=.01;}
    for(let i=bubbles.length-1;i>=0;i--)if(bubbles[i].age>bubbles[i].life||bubbles[i].pop>=1)bubbles.splice(i,1);
    ambientClock+=dt;if(ambientClock>1.1){ambientClock=0;addBubble(1,.08+random()*.84,.96,Math.round(random()*14),.65+random()*.45);}
-   dragLight*=Math.exp(-dt*2);const level=clamp(snap.rms*7);renderer.draw(t,v,pose,Math.max(level,dragLight*.35),api.reducedMotion);if(!renderer.ready)fallback(v,motion);const p=seaPalette(v);for(const b of bubbles)bubble(b,v,p);drawControls(v,snap,p);drawGrain(v,motion);api.setStatus(api.noteName(lastNote)+' · '+bubbles.length+' bubbles');
+   dragLight*=Math.exp(-dt*2);const level=clamp(snap.rms*7);if(!renderer.ready)fallback(v,motion);const p=seaPalette(v),flat=!renderer.ready,state={controls:{},capsules:[],bubbles:[]},loose=[];for(const b of bubbles)bubble(b,v,p,flat,loose);drawControls(v,snap,p,flat,state);
+   if(!flat){const u=renderer.unit;for(const o of Object.values(state.controls)){[o.x,o.y]=renderer.toWorld(o.px,o.py);o.r=o.pr/u;o.w=(o.pw||0)/u;o.shine??=0;o.pulse??=0;}
+    state.capsules=state.capsules.map(({b,active})=>{const [x,y]=renderer.toWorld(b.x+b.w/2,b.y+b.h/2);return{x,y,w:b.w/u,h:b.h/u,active};});
+    state.bubbles=loose.map(b=>{const z=b.side?Math.sin(b.phase*3)*.45:1.25,[x,y]=renderer.toWorld(b.x,b.y,z);return{x,y,z,r:b.rad/u*(1-z/renderer.distance),alpha:b.alpha};});
+    renderer.draw(t,v,pose,Math.max(level,dragLight*.35),api.reducedMotion,state);
+    // A soft vignette seats the scene in its frame.
+    const edge=c.createRadialGradient(surface.width/2,surface.height*.45,Math.min(surface.width,surface.height)*.42,surface.width/2,surface.height/2,Math.hypot(surface.width,surface.height)*.62);edge.addColorStop(0,'rgba(2,10,20,0)');edge.addColorStop(1,'rgba(2,10,20,.5)');c.fillStyle=edge;c.fillRect(0,0,surface.width,surface.height);}
+   drawGrain(v,motion);api.setStatus(api.noteName(lastNote)+' · '+bubbles.length+' bubbles');
   },
   onStep(step,when){const interval=Number(api.state.sound.bubbleInterval)||2;if(step%interval)return;const degree=[0,4,7,9,5,2,8,6][clock++%8]+Math.round((1-api.state.sound.bubbleSize)*5),x=clamp(degree/14);api.audio.pulse('vesicle-seq-'+clock,api.quantize(degree),{...api.state.sound,velocity:.6,pan:(x-.5)*(.3+api.state.sound.currentStrength*.7)},when,.1);pending.push({when,degree,x});},
   setPlaying(value){playing=value;if(value)clock=0;else pending.length=0;},
