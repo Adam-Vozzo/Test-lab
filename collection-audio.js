@@ -35,6 +35,7 @@ export class CollectionAudio {
     this._context = null; this._output = null; this._pendingStarts = new Set();
     this._contextListener = null; this._wasRunning = false;
     this._timer = null; this._disposed = false; this._muted = false;
+    this._trim = 1;
     this._nextSequence = null; this._sequenceStep = 0; this._stepEvents = [];
     this._nextArp = null; this._arpIndex = 0; this._insideStep = false;
     this._waveform = new Float32Array(512); this._frequency = new Float32Array(256);
@@ -147,6 +148,7 @@ export class CollectionAudio {
     } else { this._Tone = null; context = new this._Context({latencyHint:'interactive'}); }
     this._context = context;
     const output = this._output = context.createGain();
+    output.gain.value = this._trim;
     const compressor = this._compressor = context.createDynamicsCompressor();
     compressor.threshold.value = -12; compressor.knee.value = 8;
     compressor.ratio.value = 8; compressor.attack.value = .003; compressor.release.value = .16;
@@ -219,7 +221,7 @@ export class CollectionAudio {
   _wake() {
     if (!this._context || !this._muted) return;
     this._muted = false;
-    this._smooth(this._output.gain, 1, this.now, .006); this._applyEffects();
+    this._smooth(this._output.gain, this._trim, this.now, .006); this._applyEffects();
   }
 
   noteOn(id, midi, options={}) {
@@ -510,6 +512,13 @@ export class CollectionAudio {
     for (const event of this._stepEvents) if (event.when<=time) step=event.step;
     const voices = this._voices.filter(voice => !voice.disposed && voice.start<=time && voice.stopAt>time).map(voice => ({id:voice.id,midi:voice.midi,level:this._level(voice,time)*voice.options.gain*voice.options.velocity,gate:voice.releaseAt===null||time<voice.releaseAt,started:voice.start,kind:voice.kind}));
     return {time,rms:this._rms,step,voices,waveform:this._waveform,frequency:this._frequency};
+  }
+
+  /** Per-instrument level matching in dB, applied ahead of the compressor so
+   *  a boosted instrument is still caught by the output limiter. */
+  setOutputTrim(db=0) {
+    this._trim = Math.pow(10, number(db,0,-24,24) / 20);
+    if (this._context && !this._muted) this._smooth(this._output.gain, this._trim, this.now, .02);
   }
 
   panic() {
