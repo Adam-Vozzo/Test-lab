@@ -1,6 +1,6 @@
 # DUO — instrument collection
 
-Twenty-one browser-local instruments developed from the supplied references and interaction feedback. Signal remains the default entry point, with its saved appearance, sound and camera settings intact. Open the grid icon in the footer to switch instruments. The selector is a flat list, including the reference instruments, two preserved experiments, MilkDrop, Receiver, Roses, Rotor, Vesicle and Crawl. Direct links use `collection.html#relay` (replace `relay` with an ID below).
+Twenty-two browser-local instruments developed from the supplied references and interaction feedback. Signal remains the default entry point, with its saved appearance, sound and camera settings intact. Open the grid icon in the footer to switch instruments. The selector is a flat list, including the reference instruments, two preserved experiments, MilkDrop, Receiver, Roses, Rotor, Vesicle and Crawl. Direct links use `collection.html#relay` (replace `relay` with an ID below).
 
 The app is served directly from the repository root. No build step, package installation or remote asset requests are required.
 
@@ -28,6 +28,7 @@ The app is served directly from the repository root. No build step, package inst
 | Vesicle · `vesicle` | A curled, iridescent 3D larva suspended inside a transparent egg. Release or pop pitched bubbles, sweep pitch/brightness through flowing water, swirl a current vortex, stretch harmonic sacs and echo trails, inflate/pinch a bubble, pluck a membrane or pull a dissipating wake. |
 | Roses · `roses` | Touch individual 3D petals to play glass chimes. Drag empty space to orbit and pinch to zoom; Play sends rain onto petals over a sustained harmonic bed. Regrow sonifies stems, branches, leaves and blossoms; luminous roots invade the left-hand control network. |
 | Crawl · `crawl` | Guide inverse-kinematic creatures across a circuit panel, or let them wander. Only their physical contact operates the 56 controls; four synthesis lanes follow the changing circuit. |
+| Grove · `grove` | A voxel landscape whose wildlife plays the music. Carry animals, play the land, scatter lures, plant flowers and edit each animal’s traits. |
 
 Each instrument has independent sound, visual settings and editable data, stored locally. Old `#carrier` links open Relay with new defaults; the previous Carrier settings remain untouched in storage. Sound and Appearance are independent draggable panels. Appearance groups controls by the object they affect, followed by shared Layout and Postprocessing sections. Left width and right width stay anchored to their outside edges; Gap sets minimum separation. If the requested widths exceed the available space they scale proportionally. In portrait, the surfaces stack and the same shares control their heights. Relay, Receiver, Crawl, Phase Volume and MilkDrop use one full-width surface.
 
@@ -54,6 +55,24 @@ Measured post-master audio drives anatomy-specific responses—compressing centi
 The supplied crawling-creature video informs the wireframe bodies, rectangular plates, planted feet and delayed centipede turns. Analytic two-bone IK drives the legs and manipulation arms. A shared geometric model keeps the limb attached to the visible handle throughout its mechanical movement. Creatures continue exploring with transport paused, but autonomous sound requires Play. Each species has its own stance, body proportions and walking rhythm. Reduced motion removes secondary foot lift, body articulation and colour animation while retaining the essential control-operating behavior. The local save/export includes the circuit, creature positions and guided destinations. Canvas rendering is capped at 60 Hz and one million backing pixels on touch devices, including desktop-identifying iPads.
 
 Crawl validation: `node --test tests/crawl-audio.test.mjs` checks measured band mapping, silence gating, species weighting, attack decay, segment delay and frame-rate-independent smoothing. `python3 tests/crawl-audio-reactivity.browser.py` verifies real PCM-driven reactions, colour/motion controls, sensitivity and silence. `node --test tests/crawl-world.test.mjs` checks contact-only mutation, handle alignment, planted feet, bone lengths, responsive bounds and persistence. `python3 tests/crawl.browser.py` checks actual first-touch PCM, guidance, autonomous output, control causality, multitouch, keyboard input, saved state and cleanup. `python3 tests/crawl-restore.browser.py` checks immediate import/resize bounds for saved edge positions and all eight headings before movement can hide a clipped tail. `python3 tests/crawl-performance.browser.py` measures the production world and renderer at three and five creatures under an iPad-style profile. Physical iOS audio and hardware frame rate still require device testing.
+
+## Grove
+
+Open `collection.html#grove` or select Grove in the footer. A voxel island sits in an endless landscape that fades into haze. Five species live on it and each owns a musical part:
+
+| Animal | Part | What sets its sound |
+| --- | --- | --- |
+| Hare | Percussion | Each footfall sounds the ground it lands on: grass, sand, stone or snow, pitched by height. |
+| Frog | Bass | Croaks interlocking rhythms at the water’s edge; larger frogs croak an octave lower. |
+| Finch | Melody | Sings phrases from treetops; higher perches and smaller birds sing higher. |
+| Bee | Drone | Hums the note of each flower it visits. |
+| Firefly | Sparkle | Glints glassy notes after dusk; higher flight, higher notes. |
+
+The day cycle arranges the music: finches wake at dawn, bees work through midday, frogs and fireflies take over at night. Day length is set in bars.
+
+Touch the land to play it, or drag across it to strum the terrain. Drag an animal to carry it; it sounds while held, pitched by the ground beneath it. Lure scatters seed that draws hares and finches; Bloom plants a flower whose note comes from the height it grows at. Select an animal to edit its size, energy and voice. Orbit with two fingers, the right mouse button or Shift-drag; pinch or scroll to zoom. Autonomous sound requires Play; direct touches sound without it.
+
+Grove validation: `node --test tests/grove-world.test.mjs` covers terrain continuity, level-of-detail tiling, species roles by time of day, ground-pitched footfalls, traits, flowers, carrying, lures, populations, persistence and picking. `python3 tests/grove.browser.py` drives the real host: WebGL rendering, land touch audio, carrying, traits, Lure, Bloom, day and night ensembles, pause, orbit, zoom, save and restore, and the playable fallback without WebGL.
 
 ## Roses
 

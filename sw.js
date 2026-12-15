@@ -1,7 +1,7 @@
 /* Only DUO's explicit static shell is cached. Account and authentication routes
    are deliberately outside this worker's fetch handling. */
 const CACHE_PREFIX = 'duo-ember-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}20261201-collection-v43`;
+const CACHE_NAME = `${CACHE_PREFIX}20261201-collection-v44`;
 const BASE = new URL('./', self.location.href);
 const ASSETS = [
   'index.html', 'style.css', 'app.js', 'audio.js', 'ring.js',
@@ -19,6 +19,7 @@ const ASSETS = [
   'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js', 'instruments/vesicle-scenery.js', 'instruments/vesicle-world.js',
   'instruments/roses-overgrowth.js', 'instruments/roses-garden.js', 'instruments/roses-ascii.js', 'instruments/roses.js', 'instruments/roses-renderer.js', 'instruments/roses-geometry.js', 'roses-voice.js',
   'instruments/crawl.js', 'instruments/crawl-world.js', 'instruments/crawl-renderer.js', 'instruments/crawl-habitat.js', 'instruments/crawl-audio.js',
+  'instruments/grove.js', 'instruments/grove-world.js', 'instruments/grove-renderer.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'
 ].map(path => new URL(path, BASE).href);
 const ASSET_SET = new Set(ASSETS);

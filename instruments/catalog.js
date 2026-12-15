@@ -22,6 +22,7 @@ export const INSTRUMENTS=[
   {id:'telemetry',trimDb:10,name:'Telemetry',description:'Pulse contacts · vector scope',colors:['#a9f7cd','#ffc978'],load:()=>import('./telemetry.js')},
   {id:'undercrypt',trimDb:8,name:'Undercrypt',description:'ASCII dungeon · encounter phrases',colors:['#edac67','#bdb1ff'],load:()=>import('./undercrypt.js')},
   {id:'crawl',trimDb:7,name:'Crawl',description:'Autonomous creatures · living circuitry',colors:['#d6ef62','#7273c8'],load:()=>import('./crawl.js')},
+  {id:'grove',trimDb:3,name:'Grove',description:'Voxel island · wildlife ensemble',colors:['#7fb24a','#f2c45a'],load:()=>import('./grove.js')},
 ];
 
 // Old home-screen links select the replacement without importing its retired
