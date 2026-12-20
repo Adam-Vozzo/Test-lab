@@ -3,54 +3,66 @@ import {clamp,seeded,rgba} from './kit.js';
 // One continuous ecosystem, deliberately crossing the console and sculpture seams.
 export function createOvergrowth(canvas,api){
  const c=canvas.getContext('2d'),terrain=document.createElement('canvas'),g=terrain.getContext('2d');
- let key='',vines=[],spores=[],ripples=[],drops=[],serial=0;
+ let key='',vines=[],spores=[],drops=[];
  const snap=(n,p)=>Math.round(n/p)*p;
- function rebuild(v,layout,pad){
+ function rebuild(v,layout){
   const w=canvas.width,h=canvas.height,p=Math.max(1,v.pixelScale||2),random=seeded(7834),left=layout.left;
   terrain.width=w;terrain.height=h;vines=[];spores=[];
   // Broken copper traces, solder pads and stratified substrate under the growth.
-  for(let i=0;i<110;i++){
+  for(let i=0;i<Math.min(110,w*h/11000);i++){
    const x=random()*w,y=random()*h,len=20+random()*100;
    g.strokeStyle=rgba(i%4?'#4e7465':'#825277',.10+random()*.15);g.lineWidth=1;g.beginPath();g.moveTo(x,y);g.lineTo(x+len*.4,y);g.lineTo(x+len*.6,y+len*.22);g.lineTo(x+len,y+len*.22);g.stroke();
    g.fillStyle='#426b5d36';g.fillRect(x-1,y-1,3,3);
   }
   // Ruined machine ribs, offset slivers, exposed traces; no enclosing frame.
-  const seam=layout.wide?left.x+left.w+layout.gap*.5:w*.56;
-  for(let k=0;k<28;k++){
-   const y=h*k/28,xx=seam+Math.sin(k*.8)*14,ww=8+random()*28;
-   g.fillStyle=k%3?'#17312f':'#2e293e';g.fillRect(snap(xx,p),snap(y,p),ww,4+random()*13);
-   g.fillStyle='#63ad8636';g.fillRect(xx,y,ww*.8,1);
-   if(k%3===0){g.strokeStyle='#5a87894a';g.beginPath();g.moveTo(xx,y);g.lineTo(xx-28,y+17);g.lineTo(xx-70,y+17);g.stroke();}
+  const {wide,gap}=layout,seam=(wide?left.x+left.w:left.y+left.h)+gap*.5,span=wide?h:w;
+  g.save();
+  if(!wide)g.transform(0,1,1,0,0,0);
+  for(let k=0;k<span/24;k++){
+   const y=k*24,xx=seam+Math.sin(k*.8)*(wide?8:2),ww=(wide?9:2)+random()*(wide?16:5);
+   g.fillStyle=k%3?'#17312f':'#2e293e';g.fillRect(snap(xx-ww/2,p),snap(y,p),ww,4+random()*13);
+   g.fillStyle='#63ad8636';g.fillRect(xx,y,ww*.5,1);
+   if(k%3===0){g.strokeStyle='#5a87894a';g.beginPath();g.moveTo(xx,y);g.lineTo(xx-8,y+8);g.lineTo(xx-8,y+20);g.stroke();}
   }
-  // Asymmetric root systems, hanging vines and branching coral, not repeated fern stamps.
-  const anchors=[
-   [.02,.98,.45,-.65],[.04,.97,.08,-.75],[.17,.97,.32,-.35],
-   [.47,.96,.48,-.36],[.52,.91,.63,-.7],[.48,.65,.4,-.45],
-   [.99,.03,.82,.68],[.98,.02,.93,.44],[.72,0,.6,.22],
-   [.02,.04,.27,.13],[.01,.45,.2,.34],[.99,.99,.78,.75]
+  g.restore();
+  // Keep tendrils on the margins. Two shoots cross the stacked join.
+  const sx=seam/w,sy=seam/h;
+  const anchors=wide?[
+   [.002,.99,.021,.39],[sx,.99,sx-.004,.35],[.017,.94,.004,.68],
+   [sx,.83,sx+.025,.56],[sx,.97,sx+.012,.30],[sx,0,sx-.012,.58],
+   [.99,.03,.991,.56],[.99,.02,.95,.08],[.85,0,.99,.03],
+   [.002,.03,.18,.016],[.01,.41,.02,.13],[.995,.99,.981,.70]
+  ]:[
+   [.012,.99,.02,.68],[.99,1,.98,.72],[.012,.90,.01,.59],
+   [.99,sy+.07,.94,sy],[.004,sy+.23,.019,sy-.08],[.99,sy+.11,.99,sy-.16],
+   [.01,sy,.20,sy+.018],[.99,.99,.89,.97],[.99,.01,.99,.29],
+   [.01,.99,.21,.975],[.99,sy,.75,sy+.01],[.99,.95,.976,.78]
   ];
   for(let a=0;a<anchors.length;a++){
    const [ax,ay,bx,by]=anchors[a],points=[];const length=48;
    for(let j=0;j<=length;j++){
-    const f=j/length,x=(ax+(bx-ax)*f)*w+Math.sin(f*8+a)*Math.sin(f*Math.PI)*w*.035,
-     y=ay*h+(by<0?by*h*f:(by-ay)*h*f)+Math.sin(f*9+a)*Math.sin(f*Math.PI)*h*.035;
+    const f=j/length,bend=Math.sin(f*Math.PI)*(wide?11:5),
+     x=(ax+(bx-ax)*f)*w+Math.sin(f*8+a)*bend,
+     y=(ay+(by-ay)*f)*h+Math.sin(f*9+a)*bend;
     points.push({x:snap(x,p),y:snap(y,p),f});
    }
    vines.push({points,phase:random()*6.28,type:a%4,thick:a%3===0,seed:random(),branches:Array.from({length:24},()=>random())});
   }
   for(let i=0;i<150;i++)spores.push({x:random()*w,y:random()*h,phase:random()*6.28,speed:3+random()*12,seed:random()});
   // Dense moss colonies with scalloped, uneven silhouettes rooted in the floor and seams.
-  for(let i=0;i<34000*(v.growthDensity??1);i++){
+  for(let i=0;i<Math.min(34000,w*h/24)*(v.growthDensity??1);i++){
    const x=random()*w,y=random()*h;
-   const floor=Math.pow(y/h,12)*(Math.sin(x/w*16)*.5+.5),edge=Math.exp(-Math.abs(x-seam)/42)*(.2+.8*Math.pow(Math.sin(y*.011),2)),ceiling=Math.exp(-y/30)*Math.pow(x/w,3);
+   const margin=Math.min(x,w-x),floor=Math.exp(-(h-y)/68-margin/(wide?34:17)),
+    edge=Math.exp(-Math.abs((wide?x:y)-seam)/(wide?14:5))*(wide?.25+.75*Math.sin(y*.011)**2:.08+.92*Math.exp(-margin/54)),
+    ceiling=Math.exp(-y/30-margin/24);
    if(random()>Math.max(floor*.9,edge*.7,ceiling*.7))continue;
    const colour=['#183c34','#295743','#4b7d59','#326675','#603655','#906293'][Math.floor(random()*6)];
    g.fillStyle=rgba(colour,.55+random()*.4);g.fillRect(snap(x,p),snap(y,p),p*(1+Math.floor(random()*3)),p*(1+Math.floor(random()*4)));
   }
  }
- function draw(v,t,snapShot,layout,pad){
+ function draw(v,t,snapShot,layout){
   const w=canvas.width,h=canvas.height,p=Math.max(1,v.pixelScale||2),density=v.growthDensity??1,glow=v.bioGlow??.8,life=clamp(snapShot.rms*9),mt=api.reducedMotion?0:t*(v.growthMotion??.45);
-  const next=[w,h,p,density,layout.left.w,layout.left.h].join('/');if(next!==key){key=next;rebuild(v,layout,pad);}
+  const next=[w,h,p,density,layout.wide,layout.left.w,layout.left.h,layout.gap].join('/');if(next!==key){key=next;rebuild(v,layout);}
   c.clearRect(0,0,w,h);c.drawImage(terrain,0,0);
   // Quiet bioluminescent fog sits behind bright, individually resolved pixel tips.
   for(const q of [[.49,.7,120,'#26d6bc'],[.05,.91,120,'#68ab6c'],[.95,.09,110,'#d94d9e']]){
@@ -66,7 +78,7 @@ export function createOvergrowth(canvas,api){
     // Bare weathered spans alternate with dense colonies; the plant has a hierarchy.
     const colony=n===0||n===2?f<.55:n===4?f<.40:n===9?f>.12&&f<.8:n===6?f>.35&&f<.72:n===11?f<.5:(j%7===0);
     if(!colony)continue;
-    const sway=Math.sin(mt+vine.phase+f*4)*f*5,x=q.x+sway,y=q.y,side=j%4===1?-1:1,r=vine.branches[j%24],length=(15+r*32)*(1-f*.35)*Math.min(w/1050,1);
+    const sway=Math.sin(mt+vine.phase+f*4)*f*5,x=q.x+sway,y=q.y,side=j%4===1?-1:1,r=vine.branches[j%24],length=(15+r*32)*(1-f*.35)*Math.min(w/1050,h/620,1);
     if(vine.type===2){ // thin hanging roots with luminous terminal seed pods
      c.strokeStyle=rgba(v.mossColour,.42);c.lineWidth=p;c.beginPath();c.moveTo(x,y);c.lineTo(x+side*length*.5,y+length*.3);c.lineTo(x+side*length*.5,y+length);c.stroke();
      const xx=x+side*length*.5,yy=y+length;c.fillStyle=rgba('#8fe2bc',(.5+.3*Math.sin(mt*2+j))*glow);c.fillRect(xx-p,yy,3*p,2*p);
@@ -87,14 +99,6 @@ export function createOvergrowth(canvas,api){
     if(j%13===3){const a=(.75+.25*Math.sin(mt*1.5+vine.phase+j))*glow;const tint=n%3?'#45ffd0':'#ff72c2';const halo=c.createRadialGradient(x,y,0,x,y,17);halo.addColorStop(0,rgba(tint,.32*a));halo.addColorStop(1,'transparent');c.fillStyle=halo;c.fillRect(x-17,y-17,34,34);c.shadowBlur=12;c.shadowColor=tint;c.fillStyle=rgba(n%3?'#c8ffe7':'#ffe0f4',a);c.fillRect(snap(x,p),snap(y,p),p*3,p*2);c.shadowBlur=0;}
    }
   }
-  // Mycelium flowing through the living timbre surface, its branching shaped by sound.
-  if(pad){const {x,y,w:pw,h:ph}=pad,glass=api.state.sound.roseGlass,body=api.state.sound.roseBody;
-   c.save();c.beginPath();c.rect(x,y,pw,ph);c.clip();
-   for(let k=0;k<26;k++){
-    c.beginPath();for(let j=0;j<46;j++){const f=j/45,xx=x+f*pw,yy=y+ph*(.18+k/37)+Math.sin(f*6+k*.2+mt*.3)*ph*(.08+body*.12)+Math.sin(f*17+k)*glass*8;j?c.lineTo(snap(xx,2),snap(yy,2)):c.moveTo(xx,yy);}
-    c.strokeStyle=rgba(k%5?v.mossColour:v.petalColour,.17+life*.28);c.lineWidth=1;c.setLineDash(k%3?[2,5]:[11,4]);c.stroke();
-   }c.setLineDash([]);c.restore();
-  }
   // Slowly drifting fragments emerge from broken traces. No full-screen strobes.
   if(density>0)for(let i=0;i<Math.min(spores.length,50+density*60);i++){
    const s=spores[i],x=(s.x+Math.sin(mt*.5+s.phase)*18+w)%w,y=(s.y-mt*s.speed%h+h)%h,a=(.12+.35*Math.pow(Math.sin(mt+s.phase),4))*glow;
@@ -103,16 +107,67 @@ export function createOvergrowth(canvas,api){
   const glitch=v.corrosion??.55;
   if(!api.reducedMotion&&glitch>0){const beat=Math.floor(t*7),r=seeded(beat+221);if(r()<glitch*.38){const y=r()*h,x=r()*w;for(let k=0;k<9;k++){c.fillStyle=rgba(k%2?'#86e9cc':'#dd569c',.16+r()*.24);c.fillRect(x+r()*65,y+k*2,2+r()*35,1);}}}
  }
- return{draw,
-  queue(petal,when,velocity=.65){if(drops.length<24)drops.push({id:++serial,petal,when,velocity,hit:false});},
-  rain(v,t,snapshot,box,points,impact){
-   const w=canvas.width,h=canvas.height,p=Math.max(1,v.pixelScale||2),speed=api.state.sound.rainWind??.25,amount=api.state.sound.rainDensity??.7;
-   if(api.state.playing&&!api.reducedMotion){for(let i=0;i<Math.round(90*amount);i++){const f=(t*(.35+(i%7)*.05)+i*.618)%1,x=((i*137.3+f*speed*100)%w),y=f*h;c.strokeStyle=rgba(i%9?'#66a49f':'#c7f5df',i%9?.15:.45);c.lineWidth=1;c.beginPath();c.moveTo(x,y);c.lineTo(x+speed*4,y+4+(i%5)*3);c.stroke();}}
-   for(const d of drops){const point=points[d.petal];if(!point?.visible)continue;const f=clamp((snapshot.time-d.when)/.65),x=box.x+point.x-speed*80*(1-f),y=box.y+point.y*f-16*(1-f);
-    if(snapshot.time>=d.when+.65){if(!d.hit){d.hit=true;if(api.state.playing){impact(d.petal,d.velocity);ripples.push({x:box.x+point.x,y:box.y+point.y,t,petal:d.petal});}}}
-    else if(snapshot.time>=d.when){c.shadowBlur=6;c.shadowColor='#88ffe4';c.strokeStyle='#b4ffe3';c.lineWidth=1.5;c.beginPath();c.moveTo(x-speed*4,y-11);c.lineTo(x,y);c.stroke();c.shadowBlur=0;}
+ function rain(snapshot,layout,geom,points,colours){
+  const {left,right:box,wide}=layout,now=snapshot.time;
+  drops=drops.filter(d=>now-d.impact<.61);
+  for(const d of drops){
+   const age=now-d.impact;
+   if(now<d.when)continue;
+   const point=points[d.petal],pod=geom['step'+d.seed],colour=colours[d.flower];
+   if(!point?.visible)continue;
+   const x=box.x+point.x,y=box.y+point.y,originX=left.x+pod.x,originY=left.y+pod.y;
+   const f=clamp((now-d.when)/(d.impact-d.when)),fade=clamp(1-age/.61);
+   // Water travels from a memory pod through the seam, then falls with
+   // the wind. The path is reprojected every frame when the camera moves.
+   const seamX=left.x+left.w+layout.gap/2,seamY=left.y+left.h+layout.gap/2;
+   const bx=x-d.wind*Math.min(box.w*.34,140),by=box.y+Math.min(point.y*.18,20);
+   const lift=wide?.52:.32;
+   const route=t=>{
+    if(t<lift){
+     const q=t/lift,s=1-q,ax=wide?seamX:originX,ay=wide?originY:seamY;
+     return {x:s*s*s*originX+3*s*s*q*ax+3*s*q*q*(wide?seamX:bx)+q*q*q*bx,
+             y:s*s*s*originY+3*s*s*q*ay+3*s*q*q*by+q*q*q*by};
+    }
+    const q=(t-lift)/(1-lift);
+    return {x:bx+(x-bx)*q,y:by+(y-by)*q*(.35+.65*q)};
+   };
+   c.save();
+   if(!api.reducedMotion){
+    c.beginPath();c.moveTo(originX,originY);
+    for(let k=1;k<=36;k++){const q=route(k/36*f);c.lineTo(q.x,q.y);}
+    c.strokeStyle=rgba(colour,.58*fade);c.lineWidth=1;c.setLineDash([2,5]);c.stroke();c.setLineDash([]);
+    const head=age<0?f:1-clamp(age/.42);
+    for(let k=5;k>=0;k--){
+     const travel=head+(age<0?-1:1)*k*.014;
+     if(travel<0||travel>1)continue;
+     const q=route(travel),size=k?2:4+d.velocity*3;
+     c.fillStyle=rgba(k?colour:'#edfff9',(1-k/6)*fade);
+     if(!k){c.shadowBlur=10;c.shadowColor=colour;}
+     c.fillRect(Math.round(q.x-size/2),Math.round(q.y-size/2),size,size);
+    }
+    if(age<0&&head>lift){
+     const tip=route(head),tail=route(Math.max(lift,head-.07));
+     c.strokeStyle=rgba('#d8fff4',.86);c.lineWidth=2;
+     c.beginPath();c.moveTo(tip.x,tip.y);c.lineTo(tail.x,tail.y);c.stroke();
+    }
    }
-   drops=drops.filter(d=>!d.hit&&snapshot.time<d.when+1.5);
-   ripples=ripples.filter(r=>t-r.t<.8);for(const r of ripples){const age=t-r.t;c.strokeStyle=rgba('#d2ffe7',(1-age/.8)*.8);c.lineWidth=1;c.beginPath();c.ellipse(r.x,r.y,4+age*25,2+age*9,0,0,Math.PI*2);c.stroke();}
-  },clear(){drops=[];ripples=[];},destroy(){terrain.width=terrain.height=0;vines=[];spores=[];drops=[];ripples=[];}};
+   if(age>=0&&point.x>=0&&point.x<=box.w&&point.y>=0&&point.y<=box.h){
+    const radius=api.reducedMotion?12:5+age*(28+26*d.velocity);
+    c.shadowBlur=7;c.shadowColor=colour;
+    c.strokeStyle=rgba('#f4fff7',fade);c.lineWidth=1.5;
+    c.beginPath();c.ellipse(x,y,radius,radius*.56,0,0,Math.PI*2);c.stroke();
+    c.fillStyle=rgba(colour,fade);c.fillRect(x-3,y-3,6,6);
+   }
+   c.restore();
+  }
+ }
+ return{draw,
+  queue(petal,when,velocity,impact,seed,flower,wind){
+   drops.push({petal,when,velocity,impact,seed,flower,wind});
+   if(drops.length>36)drops.shift();
+  },
+  rain,
+  clear(){drops=[];},
+  destroy(){terrain.width=terrain.height=0;vines=[];spores=[];drops=[];}
+ };
 }

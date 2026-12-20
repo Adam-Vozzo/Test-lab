@@ -16,8 +16,10 @@ const UI_FONT = getComputedStyle(document.documentElement).getPropertyValue('--u
 const $=id=>document.getElementById(id), clamp=(x,a,b)=>Math.min(b,Math.max(a,x)), TAU=Math.PI*2;
 const STORAGE='duo.session.v1';
 const defaultSound={waveform:'triangle',detune:8,attack:.04,decay:.35,sustain:.55,release:1.4,cutoff:2400,resonance:4.5,delay:.22,feedback:.25,reverb:.22,volume:.65,lfoRate:.35,lfoDepth:.08};
-const melody=[0,2,4,2,3,6,4,2,3,1,0,2,4,6,4,3];
-const makeSteps=()=>melody.map((note,i)=>({note,velocity:i%4===0?.85:.65,active:![3,10].includes(i)}));
+// Call across two registers, then leave the dotted-eighth delay room to answer.
+const melody=[0,7,7,4, 2,9,8,5, 5,4,4,7, 3,1,0,0];
+const accents=[.94,.56,0,.74, 0,.79,.5,0, .84,0,.63,.72, 0,.52,0,0];
+const makeSteps=()=>melody.map((note,i)=>({note,velocity:accents[i]||.6,active:!!accents[i]}));
 const defaultSequence={bpm:112,swing:.1,root:50,scale:'dorian',length:16,steps:makeSteps(),arp:false,arpRate:8,arpDirection:'up'};
 const state={sound:{...defaultSound},sequence:{...defaultSequence,steps:makeSteps()},look:'signal',visual:{...LOOKS.signal.visual},visualRevision:6,ringCamera:{yaw:0,pitch:0,zoom:1},hold:false,playing:false,step:0};
 function validateSession(data){
@@ -51,19 +53,26 @@ function toast(message){$('toast').textContent=message;$('toast').classList.add(
 function updateRange(el){const min=Number(el.min)||0,max=Number(el.max)||1;el.style.setProperty('--fill',`${clamp((Number(el.value)-min)/(max-min),0,1)*100}%`);}
 const noteName=midi=>['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'][((midi%12)+12)%12]+(Math.floor(midi/12)-1);
 function markNote(note,velocity=.7,info){lastNote=note;notePulse=Math.max(notePulse,velocity);$('current-note').textContent=noteName(note);}
-const engine=new AudioEngine(()=>state,{onStep:i=>{state.step=Math.max(0,i);updateStepMarker();},onNote:markNote,onState:(status,message)=>{if(status==='error')toast(message||'Tap Play to enable audio');if(status==='suspended'||status==='closed'){state.playing=false;updateTransport();}}});
+// The momentary Warm–Glass gesture must never enter a session snapshot,
+// even if another finger saves a setting while the filter is open.
+let skyPreview=null;
+const soundingPatch=()=>skyPreview?{...state.sound,...skyPreview}:state.sound;
+const engine=new AudioEngine(()=>skyPreview?{...state,sound:soundingPatch()}:state,{onStep:i=>{state.step=Math.max(0,i);updateStepMarker();},onNote:markNote,onState:(status,message)=>{if(status==='error')toast(message||'Tap Play to enable audio');if(status==='suspended'||status==='closed')panic();}});
 function palette(){const base=LOOKS[state.look].palette;return{...base,reference:state.look==='signal',bg:state.visual.bg,fg:state.visual.fg,accent:state.visual.accent,secondary:state.visual.secondary};}
 function applyVisual(){const p=palette(),v=state.visual,style=document.documentElement.style;for(const k of ['bg','fg','accent','secondary','muted'])style.setProperty('--'+k,p[k]);document.documentElement.classList.toggle('reference',state.look==='signal');style.setProperty('--panel',p.bg);style.setProperty('--line',hexAlpha(p.accent,.2));style.setProperty('--centre-gap',`${v.centreGap}px`);style.setProperty('--label-scale',v.labelScale);style.setProperty('--text-tracking',(v.textTracking??0)+'em');document.documentElement.dataset.copy=v.copyVisibility||'full';document.querySelectorAll('[data-copy]').forEach(el=>{const text=v[el.dataset.copy];if(typeof text==='string')el.textContent=text;});document.documentElement.style.colorScheme=state.look==='vellum'?'light':'dark';document.querySelector('meta[name=theme-color]').content=p.bg;document.title=`DUO — ${LOOKS[state.look].name}`;}
 function setVisual(v){state.visual=sanitiseVisual(v,state.visual);applyVisual();save();}
 function setLook(name){if(!LOOKS[name])return;state.look=name;state.visual={...LOOKS[name].visual};applyVisual();appearance.refresh();save();}
 applyVisual();
 const scene=new RingScene($('ring-host'),{getVisual:()=>state.visual,getPalette:palette,getActivity:activity,cameraView:state.ringCamera,onCameraChange:view=>{state.ringCamera=view;save();}});
-const galaxy=new GalaxyScene($('sky-stage'),{getVisual:()=>state.visual,getPalette:palette,getSound:()=>state.sound,getActivity:activity,onChange:values=>{Object.assign(state.sound,values);recordParameter('galaxy',values);engine.update();syncSound();save();}});
+const galaxy=new GalaxyScene($('sky-stage'),{getVisual:()=>state.visual,getPalette:palette,getSound:soundingPatch,getActivity:activity,
+ onPreview:values=>{skyPreview=values;engine.update();syncSound();},
+ onChange:values=>{Object.assign(state.sound,values);recordParameter('galaxy',values);engine.update();syncSound();save();}});
 function activity(){
  const a=engine.getVisualState?.()||{time:performance.now()/1000,voices:[],level:engine.getLevel(),lfoPhase:0};
  // Pointer provenance comes from each scheduled audio snapshot, including arp
  // pulses and release tails; current pooled-slot ownership can already differ.
- return{...a,energy:a.level,note:lastNote,playing:state.playing||livePointers.size>0||keys.size>0,cutoff:a.cutoff??state.sound.cutoff,resonance:state.sound.resonance,sound:{...state.sound},sequence:{...state.sequence,step:state.step},sequencePlaying:state.playing,hold:state.hold,parameterGesture:lastParameterGesture};
+ const sound=soundingPatch();
+ return{...a,energy:a.level,note:lastNote,playing:state.playing||livePointers.size>0||keys.size>0,cutoff:a.cutoff??sound.cutoff,resonance:sound.resonance,sound:{...sound},sequence:{...state.sequence,step:state.step},sequencePlaying:state.playing,hold:state.hold,parameterGesture:lastParameterGesture};
 }
 let anchorCache=null,anchorTime=0;
 const anchorObserver=new ResizeObserver(()=>{anchorCache=null;});
@@ -94,16 +103,31 @@ const appearance=createAppearance($('appearance'),{getVisual:()=>state.visual,se
 function updateTransport(){$('play').classList.toggle('playing',state.playing);$('play').setAttribute('aria-label',state.playing?'Pause sequence':'Play sequence');$('play').innerHTML=state.playing?'<svg viewBox="0 0 20 20"><path d="M6 4h3v12H6ZM12 4h3v12h-3Z"/></svg>':'<svg viewBox="0 0 20 20"><path d="M7 4 16 10 7 16Z"/></svg>';$('hold').setAttribute('aria-pressed',state.hold);$('arp').setAttribute('aria-pressed',state.sequence.arp);window.dispatchEvent(new Event('duo:transport'));}
 let playRequest=0;
 async function togglePlay(){const request=++playRequest;if(state.playing){state.playing=false;engine.stopSequence();updateTransport();return;}state.playing=true;updateTransport();const ready=await engine.start();if(request!==playRequest)return;if(!ready){state.playing=false;updateTransport();toast('Tap Play to enable audio');}}
-function panic(){playRequest++;state.playing=false;state.hold=false;livePointers.clear();keys.clear();ringGestures.clear();ringPoints.clear();ringPinch=null;scene.cancelOrbit();scene.clearContacts();$('ring-stage').style.cursor='grab';engine.stop();engine.allNotesOff();notePulse=0;updateTransport();}
+function panic(){playRequest++;state.playing=false;state.hold=false;livePointers.clear();keys.clear();ringGestures.clear();ringPoints.clear();ringPinch=null;galaxy.cancelGestures?.();scene.cancelOrbit();scene.clearContacts();$('ring-stage').style.cursor='grab';engine.stop();engine.allNotesOff();notePulse=0;updateTransport();}
 $('play').addEventListener('click',togglePlay);
 $('bpm').addEventListener('change',()=>{$('bpm').value=state.sequence.bpm;});
 $('hold').addEventListener('click',()=>{state.hold=!state.hold;if(!state.hold){const physical=new Set([...livePointers.keys()].map(id=>'pointer-'+id).concat([...keys].map(key=>'key-'+key)));for(const id of engine.live.keys())if(!physical.has(id))engine.noteOff(id);}updateTransport();});
 $('arp').addEventListener('click',()=>{state.sequence.arp=!state.sequence.arp;engine.update();updateTransport();save();});
 for(const [id,key]of [['bpm','bpm'],['root','root'],['scale','scale'],['sequence-length','length'],['swing','swing'],['arp-rate','arpRate'],['arp-direction','arpDirection']])$(id).addEventListener('input',e=>{let value=['scale','arpDirection'].includes(key)?e.target.value:Number(e.target.value);if(key==='bpm')value=clamp(value,40,220);state.sequence[key]=value;recordParameter(key,value);engine.update();syncKey();if(key==='swing')$('swing-value').textContent=Math.round(value*100)+'%';if(key==='length')buildSteps();updateRange(e.target);save();});
 
-const cutoffFromX=x=>20*1000**clamp(x,0,1),cutoffX=()=>Math.log(state.sound.cutoff/20)/Math.log(1000);
+const cutoffFromX=x=>20*1000**clamp(x,0,1),cutoffX=hz=>Math.log(hz/20)/Math.log(1000);
 function formatSound(key,v){if(key==='lfoRate')return v.toFixed(2)+' Hz';if(key==='lfoDepth')return Math.round(v*100)+'%';if(key==='cutoff')return v>=1000?(v/1000).toFixed(1)+'k Hz':Math.round(v)+' Hz';if(['attack','decay','release'].includes(key))return v<1?Math.round(v*1000)+'ms':v.toFixed(2)+'s';if(['sustain','delay','feedback','reverb','volume'].includes(key))return Math.round(v*100)+'%';if(key==='detune')return Math.round(v)+' ct';return v.toFixed(2);}
-function syncSound(){for(const el of document.querySelectorAll('[data-sound]')){const key=el.dataset.sound;el.value=key==='cutoff'?cutoffX():state.sound[key];if(el.type==='range')updateRange(el);for(const out of document.querySelectorAll('[data-sound-output="'+key+'"],#'+key+'-value'))out.textContent=formatSound(key,state.sound[key]);}document.querySelectorAll('[data-waveform]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.waveform===state.sound.waveform));$('cutoff-readout').textContent=state.sound.cutoff>=1000?(state.sound.cutoff/1000).toFixed(2)+'k':Math.round(state.sound.cutoff);$('res-readout').textContent=state.sound.resonance.toFixed(2);$('sky-x-value').textContent=formatSound('cutoff',state.sound.cutoff);$('sky-y-value').textContent=state.sound.resonance.toFixed(2)+' Q';$('sky-z-value').textContent=formatSound('detune',state.sound.detune);$('envelope-values').innerHTML=`A ${formatSound('attack',state.sound.attack)} <span>R ${formatSound('release',state.sound.release)}</span>`;}
+function syncSound(){
+ const sound=soundingPatch();
+ for(const el of document.querySelectorAll('[data-sound]')){
+  const key=el.dataset.sound;
+  el.value=key==='cutoff'?cutoffX(sound.cutoff):sound[key];
+  if(el.type==='range')updateRange(el);
+  for(const out of document.querySelectorAll('[data-sound-output="'+key+'"],#'+key+'-value'))out.textContent=formatSound(key,sound[key]);
+ }
+ document.querySelectorAll('[data-waveform]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.waveform===sound.waveform));
+ $('cutoff-readout').textContent=sound.cutoff>=1000?(sound.cutoff/1000).toFixed(2)+'k':Math.round(sound.cutoff);
+ $('res-readout').textContent=sound.resonance.toFixed(2);
+ $('sky-x-value').textContent=formatSound('cutoff',sound.cutoff);
+ $('sky-y-value').textContent=sound.resonance.toFixed(2)+' Q';
+ $('sky-z-value').textContent=formatSound('detune',sound.detune);
+ $('envelope-values').innerHTML=`A ${formatSound('attack',sound.attack)} <span>R ${formatSound('release',sound.release)}</span>`;
+}
 function soundChange(key,value){state.sound[key]=value;recordParameter(key,value);engine.update();syncSound();save();}
 const advanced=[['waveform','Waveform','select'],['detune','Detune',0,40,1],['decay','Decay',.05,2,.01],['sustain','Sustain',0,1,.01],['delay','Delay',0,.65,.01],['feedback','Feedback',0,.7,.01],['reverb','Reverb',0,.65,.01],['lfoRate','LFO rate',.05,4,.01],['lfoDepth','LFO depth',0,1,.01]];
 for(const [key,label,min,max,step]of advanced){const el=document.createElement('label');el.className='advanced-control';if(min==='select'){el.innerHTML=`<span>${label}</span><select data-sound="${key}" aria-label="${label}"><option value="triangle">Triangle</option><option value="sine">Sine</option><option value="sawtooth">Sawtooth</option><option value="square">Square</option></select>`;}else el.innerHTML=`<span>${label}</span><input type="range" data-sound="${key}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><output id="${key}-detail-value" data-sound-output="${key}"></output>`;$('advanced-sound').append(el);}
@@ -130,8 +154,29 @@ function resumeRingNavigation(){
  ringPinch=null;if(beginRingPinch())return;
  for(const [id,p]of pinchCandidates())if(scene.beginOrbit(id,p.x,p.y)){ringGestures.set(id,'orbit');break;}
 }
-function ringNote(e,hit=scene.pickClientPoint(e.clientX,e.clientY)){if(!hit)return null;const degree=Math.min(6,Math.floor(hit.angle*7))+Math.min(2,Math.floor(hit.radial*3))*7;return degreeToMidi(degree,state.sequence.root,state.sequence.scale);}
-function ringMove(e,hit=scene.pickClientPoint(e.clientX,e.clientY)){if(!hit){scene.suspendContact(e.pointerId,e.clientX,e.clientY);return;}scene.showContact(e.pointerId,e.clientX,e.clientY,hit);const id='pointer-'+e.pointerId,note=ringNote(e,hit),old=livePointers.get(e.pointerId);if(old===note)return;livePointers.set(e.pointerId,note);engine.noteOn(id,note,.78);markNote(note,.8);}
+function ringNote(hit,previous){
+ const {root,scale}=state.sequence,count=SCALES[scale].length;
+ const step=hit.angle*count,radius=hit.radial*3;
+ let sector=clamp(Math.floor(step),0,count-1),band=clamp(Math.floor(radius),0,2);
+ // A small deadband on an existing drag keeps a vibrating edge from
+ // retriggering its two neighbours. Fresh taps use the exact boundaries.
+ if(previous?.scale===scale&&previous.root===root){
+  const delta=Math.abs(step-previous.sector-.5);
+  if(Math.min(delta,count-delta)<.54)sector=previous.sector;
+  if(Math.abs(radius-previous.band-.5)<.57)band=previous.band;
+ }
+ return {root,scale,sector,band,midi:degreeToMidi(sector+band*count,root,scale)};
+}
+function ringMove(e,hit=scene.pickClientPoint(e.clientX,e.clientY)){
+ const id=e.pointerId;
+ if(!hit){scene.suspendContact(id,e.clientX,e.clientY);return;}
+ const pitch=ringNote(hit,scene.contacts?.get(id)?.pitch);
+ scene.showContact(id,e.clientX,e.clientY,hit,pitch);
+ if(livePointers.get(id)===pitch.midi)return;
+ livePointers.set(id,pitch.midi);
+ engine.noteOn('pointer-'+id,pitch.midi,.84-pitch.band*.06);
+ markNote(pitch.midi);
+}
 ringStage.addEventListener('pointerdown',e=>{
  if(e.pointerType==='mouse'&&e.button!==0)return;e.preventDefault();ringStage.focus({preventScroll:true});
  const hit=scene.pickClientPoint(e.clientX,e.clientY,{surfaceOnly:true,tolerance:e.pointerType==='touch'||e.pointerType==='pen'?3:0});
@@ -182,7 +227,7 @@ document.addEventListener('pointerdown',e=>{if(!e.target.closest('#performance-p
 const disableSecondaryButtonTaps=enableSecondaryButtonTaps();
 function syncKey(){const root=$('root').selectedOptions[0]?.textContent||'D',scale=$('scale').selectedOptions[0]?.textContent||'Dorian';$('key-readout').textContent=root+' · '+scale;$('key-compact').textContent=root;$('performance-toggle').setAttribute('aria-label',root+' '+scale+'. Key and arpeggiator settings');}
 const musicalKeys=['a','s','d','f','g','h','j','k'];
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!closePerformance(true)&&!floatingPanels.closeActive(true))panic();return;}if(e.target.closest('input,select,textarea,[contenteditable]')||e.ctrlKey||e.metaKey||e.altKey)return;if(e.code==='Space'){if(e.target.closest('button,summary'))return;e.preventDefault();if(!e.repeat)togglePlay();return;}const index=musicalKeys.indexOf(e.key.toLowerCase());if(index>=0&&!e.repeat){e.preventDefault();keys.add(e.key.toLowerCase());const note=degreeToMidi(index,state.sequence.root,state.sequence.scale);engine.noteOn('key-'+e.key.toLowerCase(),note,.7);markNote(note);}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!closePerformance(true)&&!floatingPanels.closeActive(true))panic();return;}if(e.target.closest('input,select,textarea,[contenteditable]')||e.ctrlKey||e.metaKey||e.altKey)return;if(e.code==='Space'){if(e.target.closest('button,summary,a[href]'))return;e.preventDefault();if(!e.repeat)togglePlay();return;}const index=musicalKeys.indexOf(e.key.toLowerCase());if(index>=0&&!e.repeat){e.preventDefault();keys.add(e.key.toLowerCase());const note=degreeToMidi(index,state.sequence.root,state.sequence.scale);engine.noteOn('key-'+e.key.toLowerCase(),note,.7);markNote(note);}});
 document.addEventListener('keyup',e=>{const key=e.key.toLowerCase();if(keys.delete(key)&&!state.hold)engine.noteOff('key-'+key);});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)panic();});window.addEventListener('blur',panic);window.addEventListener('pagehide',()=>{panic();try{localStorage.setItem(STORAGE,JSON.stringify(state));}catch{}});
 function syncAll(){for(const[id,key]of [['bpm','bpm'],['root','root'],['scale','scale'],['sequence-length','length'],['swing','swing'],['arp-rate','arpRate'],['arp-direction','arpDirection']]){$(id).value=state.sequence[key];if($(id).type==='range')updateRange($(id));}$('swing-value').textContent=Math.round(state.sequence.swing*100)+'%';syncSound();syncKey();applyVisual();appearance.refresh();buildSteps();updateTransport();tempoControl.sync();engine.update();}

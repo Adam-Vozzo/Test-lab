@@ -19,12 +19,17 @@ function fixture({fail}={}){
 test('complete instrument dependency graph installs with bounded downloads',async()=>{
   const f=fixture();await f.lifecycle('install');assert.equal(f.stores.size,1);assert.equal(f.peak,4);assert.equal(f.skipped,0);
   const cache=[...f.stores.values()][0],paths=[...cache.keys()].map(url=>url.slice(base.length));
-  assert.equal(paths.length,83);
+  assert.equal(paths.length,122);
+  assert.ok(paths.includes('instrument-studies.webp'));
+  assert.ok(paths.includes('instruments/studies/index.js'));
+  assert.ok(paths.includes('instruments/roses-rain.js'));
+  assert.ok(paths.includes('instrument-menu.webp'));
+  assert.ok(paths.includes('instruments/terrain-route.js'));
   for(const path of paths){
     const file=new URL('../'+path,import.meta.url);await fs.access(file);
     if(!path.endsWith('.js'))continue;
     const text=await fs.readFile(file,'utf8');
-    for(const match of text.matchAll(/(?:from\s*|import\s*\()(['"])(\.[^'"]+)\1/g)){
+    for(const match of text.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)(['"])(\.[^'"]+)\1/g)){
       const dependency=new URL(match[2],base+path).href;
       assert.ok(cache.has(dependency),`${path} missing offline dependency ${dependency}`);
     }
@@ -49,14 +54,14 @@ test('offline navigation returns the matching shell and leaves other routes alon
 
 test('offline fragment navigation resolves the instrument shell without widening query or account caching',async()=>{
   const f=fixture();await f.lifecycle('install');f.setOffline();
-  for(const path of ['collection.html#relay','collection.html#carrier','collection.html#granular']){
+  for(const path of ['collection.html#relay','collection.html#carrier','collection.html#granular','collection.html#roses-rain','collection.html?studies=1#cellular']){
     assert.equal((await f.request(path,'navigate')).body,base+'collection.html');
   }
   for(const path of ['index.html#signal','./#signal']){
     assert.equal((await f.request(path,'navigate')).body,base+'index.html');
   }
   assert.equal((await f.request('vendor/Tone.js#version')).body,base+'vendor/Tone.js');
-  for(const path of ['collection.html?token=private#carrier','account#profile','auth/callback#token','https://other.test/index.html#signal']){
+  for(const path of ['collection.html?token=private#carrier','collection.html?studies=1&token=private','account#profile','auth/callback#token','https://other.test/index.html#signal']){
     assert.equal(f.request(path,'navigate'),undefined);
   }
 });

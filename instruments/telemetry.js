@@ -4,6 +4,19 @@ import { splitLayout } from '../instrument-layout.js';
 const mint = '#a9f7cd';
 const amber = '#ffc978';
 const ink = '#333b33';
+const rust = '#a53d20';
+const early = 1/6, late = 5/6;
+
+// The contacts are eighth notes. Scores saved before timing was editable
+// used half a contact, capped at 145 ms even at very slow tempi.
+function phaseAt(bpm,phase) {
+  return phase ?? Math.min(.5,.145*bpm/30);
+}
+
+function dragPhase(start,travel) {
+  const phase=clamp(start+travel*1.25,early,late);
+  return [1/3,1/2,2/3].find(mark=>Math.abs(phase-mark)<.018) ?? phase;
+}
 
 function panel(c,x,y,w,h,r,fill) {
   c.beginPath();
@@ -38,16 +51,16 @@ function housing(c,w,h,finish) {
   }
 }
 
-function meter(c,bpm,x,y,h) {
+function meter(c,value,x,y,h,colour='#d4f5a3') {
   const width=h*.56, gap=h*.14;
-  const digits=String(bpm).padStart(3,'0');
+  const digits=String(value).padStart(3,'0');
   panel(c,x-6,y-5,3*(width+gap)+5,h+10,3,'#7e8071');
   panel(c,x-5,y-4,3*(width+gap)+3,h+8,2,'#17231c');
   const segments=[[.13,0,.87,0],[1,.1,1,.44],[1,.56,1,.90],[.13,1,.87,1],[0,.56,0,.90],[0,.1,0,.44],[.13,.50,.87,.50]];
   const masks=[63,6,91,79,102,109,125,7,127,111];
   digits.split('').forEach((digit,i)=>segments.forEach(([ax,ay,bx,by],j)=>{
     const xx=x+i*(width+gap);
-    line(c,[[xx+ax*width,y+ay*h],[xx+bx*width,y+by*h]],masks[digit]&(1<<j)?'#d4f5a3':'#29392b',Math.max(2,h*.115));
+    line(c,[[xx+ax*width,y+ay*h],[xx+bx*width,y+by*h]],masks[digit]&(1<<j)?colour:'#29392b',Math.max(2,h*.115));
   }));
 }
 
@@ -62,68 +75,156 @@ export const definition = {
     { key:'persistence', label:'Phosphor persistence', section:'Scope', min:0, max:1, step:.01, description:'Brightness of the previous waveform traces on the scope.' }]
 };
 
-function impulse(age, strength) {
+function impulse(age, valve) {
   const bell = (centre, width) => Math.exp(-Math.pow((age-centre)/width,2));
-  return strength*(.13*bell(.06,.028)-.18*bell(.14,.012)+bell(.17,.016)-.42*bell(.20,.021)+.24*bell(.34,.075));
+  if(valve)return bell(0,.018)-.28*bell(.034,.019)+.22*bell(.082,.034);
+  return .13*bell(-.11,.028)-.18*bell(-.03,.012)+bell(0,.016)-.42*bell(.03,.021)+.24*bell(.17,.075);
 }
 
 export function mount(host, api) {
-  const surface = createSurface(host,{label:'Telemetry. Touch the ECG strip to strike a pulse. Drag the scope to tune pitch and harmonics. Tap beat contacts to edit the pattern.'});
+  const surface = createSurface(host,{label:'Telemetry. Tap the upper ECG trace to strike. Drag the rust return trace or use the arrow keys, left for an earlier reply and right for later. Tap contacts to edit the pattern. Drag the scope to tune pitch and harmonics.'});
   const c = surface.ctx, contacts = new Map(), beats = [], ghosts = [];
   const finish=caseFinish(c);
   let lastGeometry="";
   const pressedKeys=new Map();
   let pattern = [1,0,2,0,1,1,2,0], degree=3, harmonic=2, stamp=-1, step=0;
+  let returnPhase=2/3, edit=null;
+  const phase=()=>phaseAt(api.state.bpm,edit?.phase ?? returnPhase);
+  const delay=()=>phase()*30/api.state.bpm;
   const layout = () => splitLayout(surface.width,surface.height,api.state.appearance,{pad:8});
   function heartbeat(strength){
     const voice=api.state.sound;
     return {waveform:'triangle',ratio:.5,index:1.15,velocity:strength,attack:voice.attack,decay:voice.decay*.85,sustain:voice.sustain*.67,release:voice.release*.43,cutoff:voice.cutoff*(.26+.40*strength)};
   }
-  function returnBeat(when,midi,strength,accent){
-    const level=api.state.sound.returnLevel;
-    if(!level)return;
-    const spacing=Math.min(.145,60/api.state.bpm*.25);
-    api.audio.pulse('telemetry-valve',midi+7,{waveform:'sine',ratio:2,index:.72,attack:.003,decay:.045,sustain:.16,release:.06,velocity:level*strength*.85},when+spacing,.08);
-    const overtone={waveform:'sine',ratio:harmonic,index:.23+.11*harmonic,attack:.005,decay:.115,sustain:.32,release:.17,velocity:level*(accent?.72:.41)};
-    api.audio.pulse('telemetry-overtone',api.quantize(degree,accent?1:0),overtone,when+spacing,.10);
-  }
-  function strike(when, strength, index) {
-    beats.push({when,strength,index});
+  function strike(when,strength,index,midi,sequence=false) {
+    const beat={when,strength,index,sequence};
+    beats.push(beat);
     if(beats.length>96) beats.shift();
+    const level=api.state.sound.returnLevel*strength;
+    if(!level)return;
+    // Both valve components and the second pen share one timestamp. A drag
+    // affects new strikes, never the ink or audio of a pair already in flight.
+    const at=when+delay(),accent=strength>.85;
+    const valve=api.audio.pulse('telemetry-valve',midi+7,{
+      waveform:'sine',ratio:3,index:accent?1.65:1.15,attack:.003,decay:.034,sustain:.13,release:.046,velocity:level*.91
+    },at,.064);
+    const ring=api.audio.pulse('telemetry-overtone',api.quantize(degree,accent?1:0),{
+      waveform:'sine',ratio:harmonic,index:.23+.11*harmonic,attack:.005,decay:.085,sustain:.23,release:.105,velocity:level*(accent?.64:.41)
+    },at,.095);
+    if(valve===null&&ring===null)return;
+    beat.reply={when:valve?.start??ring?.start??at,strength:level};
+    return {beat,valve,ring};
+  }
+  function playPair(when,strength,index,sequence=false) {
+    const midi=api.quantize(-6+index%3);
+    const low=api.audio.pulse('telemetry-low',midi,heartbeat(strength),when,.105);
+    if(low!==null)strike(low?.start??when,strength,index,midi,sequence);
+  }
+  // Keep the softer reply audible as fingers are added to the scope.
+  // Rebalance only live touches. A latched note keeps its performed velocity.
+  function scopeVelocity(except){
+    const playing=[...contacts].filter(([,q])=>q.zone==='scope');
+    const velocity=.46/Math.sqrt(Math.max(1,playing.length));
+    for(const [id,q] of playing)if(id!==except&&q.velocity!==velocity){
+      q.velocity=velocity;
+      api.noteUpdate('telemetry-touch-'+id,q.midi,{velocity});
+    }
+    return velocity;
   }
   function scopeNote(p, box) {
     degree=Math.round(clamp((p.x-box.x)/box.w)*14);
     harmonic=1+Math.round(clamp(1-(p.y-box.y)/box.h)*7);
     const drive=clamp(1-(p.y-box.y)/box.h);
-    return {waveform:'sine',ratio:harmonic,index:.25+drive*drive*3.4,velocity:.85,attack:.014,sustain:.58,cutoff:api.state.sound.cutoff*(1+drive)};
+    return {waveform:'sine',ratio:harmonic,index:.25+drive*drive*3.4,attack:.014,sustain:.58,cutoff:api.state.sound.cutoff*(1+drive)};
   }
   function touch(p, first) {
     const {left,right} = layout();
     if(first){
       const within = q => p.x>=q.x && p.x<=q.x+q.w && p.y>=q.y && p.y<=q.y+q.h;
       if(!within(left)&&!within(right)) return false;
-      const zone=within(right)?'scope':p.y>left.y+left.h*.8?'contacts':'strip';
-      contacts.set(p.id,zone);
+      const y=(p.y-left.y)/left.h;
+      const onReturnMeter=y<.24&&p.x>left.x+left.w*(left.h<275 ? .3 : .6);
+      if(within(left)&&((y>=.56&&y<=.77)||onReturnMeter)){
+        if(edit)return false;
+        edit={id:p.id,x:p.x,width:left.w,start:phase()};
+        return;
+      }
+      const zone=within(right)?'scope':y>.8?'contacts':'strip';
+      contacts.set(p.id,{zone});
     }
-    const zone=contacts.get(p.id), id='telemetry-touch-'+p.id;
+    if(edit?.id===p.id){
+      const delta=p.x-edit.x;
+      edit.phase=Math.abs(delta)<3?undefined:dragPhase(edit.start,delta/edit.width);
+      return;
+    }
+    const contact=contacts.get(p.id);
+    if(!contact)return;
+    const {zone}=contact, id='telemetry-touch-'+p.id;
     if(zone==='scope'){
       const opts=scopeNote(p,right);
-      (first?api.noteOn:api.noteUpdate)(id,api.quantize(degree),opts);
+      contact.midi=api.quantize(degree);
+      if(first)contact.velocity=scopeVelocity(p.id);
+      (first?api.noteOn:api.noteUpdate)(id,contact.midi,{...opts,velocity:contact.velocity});
     } else if(first){
       const index=Math.floor(clamp((p.x-left.x)/left.w,0,.999)*8);
-      if(zone==='contacts'){pattern[index]=(pattern[index]+1)%3;pressedKeys.set(p.id,index);}
+      if(zone==='contacts'){
+        if([...pressedKeys.values()].includes(index))return;
+        contact.previous=pattern[index];
+        pattern[index]=(pattern[index]+1)%3;
+        pressedKeys.set(p.id,index);
+        if(!pattern[index])return;
+      }
       const strength=zone==='contacts'?(pattern[index]===2?1:.55):clamp(1-(p.y-left.y)/left.h,.35,1);
-      strike(api.audio.now,strength,index);
       const midi=api.quantize(index%4-5);
       api.noteOn(id,midi,heartbeat(strength));
-      returnBeat(api.audio.now,midi,strength,strength>.85);
+      contact.pending=strike(api.audio.now,strength,index,midi);
     }
+  }
+  function finishTouch(id,cancelled) {
+    if(edit?.id===id){
+      const draft=edit;
+      edit=null;
+      if(cancelled)return;
+      if(draft.phase!==undefined){returnPhase=draft.phase;api.save();}
+      if(!api.state.playing)playPair(api.audio.now,.78,0);
+      return;
+    }
+    const contact=contacts.get(id);
+    if(!contact)return;
+    if(cancelled){
+      if(pressedKeys.has(id))pattern[pressedKeys.get(id)]=contact.previous;
+      api.noteCancel('telemetry-touch-'+id);
+      const pending=contact.pending;
+      if(pending&&pending.beat.reply.when>api.audio.now){
+        for(const voice of [pending.valve,pending.ring]){
+          if(voice?.disposed)continue;
+          voice?.carrier?.stop();
+          voice?.modulator?.stop();
+        }
+        pending.beat.reply=null;
+      }
+    }else{
+      api.noteOff('telemetry-touch-'+id);
+      api.save();
+    }
+    contacts.delete(id);
+    if(contact.zone==='scope')scopeVelocity();
+    pressedKeys.delete(id);
   }
   const unbind=bindPointers(surface.canvas,{
     down:p=>touch(p,true),move:p=>touch(p,false),
-    up(p){api.noteOff('telemetry-touch-'+p.id);contacts.delete(p.id);pressedKeys.delete(p.id);api.save();},
-    cancel(p){api.noteCancel('telemetry-touch-'+p.id);contacts.delete(p.id);pressedKeys.delete(p.id);}
+    up:p=>finishTouch(p.id,false),cancel:p=>finishTouch(p.id,true)
   });
+  function nudge(event) {
+    if(edit||event.altKey||event.ctrlKey||event.metaKey)return;
+    if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+    event.preventDefault();
+    const direction=event.key==='ArrowLeft'?-1:1;
+    returnPhase=clamp((Math.round(phase()*24)+direction)/24,early,late);
+    api.save();
+    api.toast?.('Valve return '+Math.round(delay()*1000)+' ms');
+  }
+  surface.canvas.addEventListener('keydown',nudge);
   function plotGrid(x,y,w,h,cols,rows,time) {
     const phase=time*cols/3;
     for(let i=0;i<=cols;i++){
@@ -133,16 +234,76 @@ export function mount(host, api) {
     }
     for(let i=0;i<=rows;i++)line(c,[[x,y+i*h/rows],[x+w,y+i*h/rows]],i%3?'#c293834c':'#bd84749c');
   }
+  function referenceStrip(now) {
+    const entries=[],slot=30/api.state.bpm;
+    for(let i=0;i*slot<3;i++){
+      const strength=[0,.78,1][pattern[i%8]];
+      if(!strength)continue;
+      const when=now-2.72+i*slot;
+      entries.push({when,strength,reply:{when:when+delay(),strength:strength*api.state.sound.returnLevel}});
+    }
+    return entries;
+  }
+  function trace(entries,now,x,top,w,h,valve,reference) {
+    const travel=w*.96, base=top+h*(valve ? .835 : .405);
+    const colour=valve?rust:'#37453e', scale=valve ? .225 : .315;
+    const samples=new Float32Array(Math.ceil(travel)+1);
+    for(const beat of entries){
+      const event=valve?beat.reply:beat;
+      if(!event?.strength||event.when>now)continue;
+      const peak=travel+(event.when-now)*w/3;
+      // Sample only the neighbourhood of each event. Keep samples at most
+      // one pixel apart so even a narrow valve spike prints on a phone.
+      const start=Math.max(0,Math.floor(peak-w*(valve ? .02 : .06)));
+      const end=Math.min(samples.length,Math.ceil(peak+w*(valve ? .06 : .14))+1);
+      for(let i=start;i<end;i++){
+        const age=(Math.min(i,travel)-peak)*3/w;
+        samples[i]+=event.strength*impulse(age,valve);
+      }
+      if(valve){
+        const origin=x+travel+(beat.when-now)*w/3,rule=top+h*.605;
+        line(c,[[origin,rule-4],[origin,rule],[x+peak,rule],[x+peak,rule+4]],'#9841219c',1);
+      }
+    }
+    c.beginPath();
+    let tipY=base;
+    for(let i=0;i<samples.length;i++){
+      tipY=base-h*scale*clamp(samples[i],-.5,1.1);
+      c.lineTo(x+Math.min(i,travel),tipY);
+    }
+    c.strokeStyle=reference?rgba(colour,.62):colour;
+    c.lineWidth=reference?1.3:1.8;
+    c.stroke();
+    const tipX=x+travel,pivotX=x+w+1,pivotY=top+h*(valve ? .72 : .24);
+    line(c,[[pivotX,pivotY+1],[tipX+1,tipY+2]],'#514e4266',3.5);
+    line(c,[[pivotX,pivotY],[tipX,tipY]],valve?'#843b25':'#5b6058',3);
+    line(c,[[pivotX-1,pivotY],[tipX,tipY-1]],valve?'#f0ae7b':'#c7c8b6',1);
+    panel(c,pivotX-3,pivotY-4,5,8,1,valve?'#773921':'#4e534b');
+    c.fillStyle=colour;c.beginPath();c.arc(tipX,tipY,2.3,0,TAU);c.fill();
+  }
   function strip(box,snapshot) {
-    const {y,h}=box, x=box.x+8,w=box.w-16, top=y+h*.24, bottom=y+h*.76, now=snapshot.time;
-    label(c,'ECG   /   LEAD I',x+4,y+8,ink,10);
-    const digitHeight=Math.min(36,h*.085);
-    meter(c,api.state.bpm,x+9,y+h*.14-digitHeight/2,digitHeight);
-    label(c,'BPM',x+digitHeight*2.1+19,y+h*.14,ink,10);
-    label(c,'3 SEC   /   STRIP',x+w-2,y+h*.14,ink,10,'right');
+    const {y,h}=box, x=box.x+8,w=Math.max(1,box.w-16), top=y+h*.24, bottom=y+h*.76, now=snapshot.time;
+    const ms=Math.round(delay()*1000);
+    const hint=!api.state.sound.returnLevel?'RETURN OFF':edit?ms+' ms':'← DRAG RETURN →';
+    if(h<205||w<170||(h<275&&w<280)){
+      label(c,api.state.bpm+' BPM',x+2,y+h*.1,ink,10);
+      label(c,'↔ '+ms+' ms',x+w-2,y+h*(w<110 ? .16 : .1),'#74301c',10,'right');
+    }else{
+      const digitHeight=Math.min(36,h*.085,(w-90)/4.2),centre=y+h*.14;
+      const meterWidth=digitHeight*2.1, meterY=centre-digitHeight/2;
+      label(c,'ECG  /  3 SEC',x+4,y+8,ink,10);
+      label(c,'VALVE RETURN',x+w-4,y+8,'#74301c',10,'right');
+      meter(c,api.state.bpm,x+9,meterY,digitHeight);
+      label(c,'BPM',x+meterWidth+19,centre,ink,10);
+      meter(c,ms,x+w-meterWidth-30,meterY,digitHeight,edit?'#ffddb1':'#ff9868');
+      label(c,'ms',x+w-5,centre,ink,11,'right');
+    }
+    if(h<275&&w>240)label(c,hint,x+w*.5,y+h*.13,'#74301c',10,'center');
     panel(c,x-4,top-4,w+8,bottom-top+9,4,'#54594f');
     panel(c,x-1,top-1,w+2,bottom-top+2,1,vertical(c,top,bottom-top,[[0,'#b3a88e'],[.045,'#e9dfc9'],[.90,'#f4e9d5'],[1,'#ded3b9']]));
-    const paperTime=api.reducedMotion?0:now;
+    const reference=!beats.length&&!api.state.playing;
+    const paperTime=api.reducedMotion||reference?0:now;
+    if(edit){c.fillStyle='#d66d3022';c.fillRect(x,top+(bottom-top)*.6,w,(bottom-top)*.4);}
     plotGrid(x,top,w,bottom-top,32,12,paperTime);
     // The paper and registration holes travel at the same three-second speed.
     for(let i=0;i<16;i++){
@@ -153,27 +314,14 @@ export function mount(host, api) {
         c.fillStyle='#6d6355';c.fillRect(sx,sy,3,1.5);
       }
     }
-    if(!snapshot.time && !beats.length){
-      const reference=[];
-      for(let i=0;i<=w;i+=2)reference.push([x+i,top+(bottom-top)*(.61-impulse((i/w*3)%.9,.8)*.52)]);
-      line(c,reference,'#7b8374',1);
-      label(c,'REFERENCE',x+w-4,top+9,'#696751',8,'right');
-    }
-    const points=[], travel=w*.96;
-    for(let i=0;i<travel+2;i+=2){
-      const position=Math.min(i,travel),at=now-3*(travel-position)/w;
-      let voltage=0;
-      for(let j=beats.length-1;j>=0;j--){const age=at-beats[j].when;if(age>.65)break;if(age>=-.16)voltage+=impulse(age+.16,beats[j].strength);}
-      points.push([x+position,top+(bottom-top)*(.61-voltage*.52)]);
-    }
-    line(c,points,'#37453e',1.7);
-    const [tipX,tipY]=points.at(-1);
-    const pivotX=x+w+1,pivotY=top+(bottom-top)*.35;
-    line(c,[[pivotX,pivotY+1],[tipX+1,tipY+2]],'#514e4266',3.5);
-    line(c,[[pivotX,pivotY],[tipX,tipY]],'#5b6058',3);
-    line(c,[[pivotX-1,pivotY],[tipX,tipY-1]],'#c7c8b6',1);
-    panel(c,pivotX-3,pivotY-4,5,8,1,'#4e534b');
-    label(c,'PULSE CONTACTS   /   REST · BEAT · ACCENT',x+3,bottom+15,ink,Math.min(9,w/38));
+    if(reference&&h>=205)label(c,'REFERENCE',x+w-4,top+13,'#696751',8,'right');
+    const entries=reference?referenceStrip(now):beats;
+    c.save();c.beginPath();c.rect(x,top,w+3,bottom-top);c.clip();
+    trace(entries,now,x,top,w,bottom-top,false,reference);
+    trace(entries,now,x,top,w,bottom-top,true,reference);
+    c.restore();
+    if(h>=275)label(c,hint,x+5,bottom-14,'#853218',Math.min(11,h*.029));
+    if(h>=220&&w>=215)label(c,'PULSE CONTACTS   /   REST · BEAT · ACCENT',x+3,bottom+15,ink,Math.min(9,w/38));
     const cy=y+h*.90, gap=w/8;
     pattern.forEach((value,i)=>{
       const cx=box.x+box.w*(i+.5)/8, radius=Math.min(gap*.27,h*.055);
@@ -282,17 +430,35 @@ export function mount(host, api) {
   return {
     frame(){surface.resize();const snapshot=api.audio.snapshot(),{left,right}=layout();c.clearRect(0,0,surface.width,surface.height);
       while(beats.length&&snapshot.time-beats[0].when>4)beats.shift();
-      const latest=beats.findLast(b=>b.when<=snapshot.time);if(latest)step=latest.index;
+      const latest=beats.reduce((best,b)=>b.when<=snapshot.time&&(!best||b.when>=best.when)?b:best,null);if(latest)step=latest.index;
       housing(c,surface.width,surface.height,finish);
       strip(left,snapshot);scope(right,snapshot);},
-    onStep(n,when){if(n%2)return;const index=(n/2)%8,value=pattern[index];strike(when,value===2?1:value*.66,index);if(!value)return;
-      const midi=api.quantize(-6+index%3),strength=value===2?1:.78;
-      api.audio.pulse('telemetry-low',midi,heartbeat(strength),when,.105);
-      returnBeat(when,midi,strength,value===2);
+    onStep(n,when){
+      if(n%2)return;
+      const index=(n/2)%8,value=pattern[index];
+      if(value)playPair(when,value===2?1:.78,index,true);
+      else strike(when,0,index,null,true);
     },
-    cancel(){for(const id of contacts.keys())api.noteCancel('telemetry-touch-'+id);contacts.clear();pressedKeys.clear();beats.length=0;},
-    getData:()=>({pattern:[...pattern],degree,harmonic}),
-    setData(data){if(data?.pattern?.length===8&&Array.isArray(data.pattern))pattern=data.pattern.map(n=>Math.round(clamp(n,0,2)));degree=Math.round(clamp(data?.degree??3,0,14));harmonic=Math.round(clamp(data?.harmonic??2,1,8));},
-    destroy(){unbind();surface.destroy();}
+    setPlaying(playing){
+      if(playing)return;
+      // The host cancels scheduled sequence voices on Pause, including
+      // replies whose first stroke has already reached the paper.
+      const now=api.audio.now;
+      for(let i=beats.length-1;i>=0;i--){
+        const beat=beats[i];
+        if(!beat.sequence)continue;
+        if(beat.when>now)beats.splice(i,1);
+        else if(beat.reply?.when>now)beat.reply=null;
+      }
+    },
+    cancel(){edit=null;for(const id of contacts.keys())finishTouch(id,true);beats.length=0;},
+    getData:()=>({pattern:[...pattern],degree,harmonic,returnPhase}),
+    setData(data){
+      if(data?.pattern?.length===8&&Array.isArray(data.pattern))pattern=data.pattern.map(n=>Math.round(clamp(n,0,2)));
+      degree=Math.round(clamp(data?.degree??3,0,14));
+      harmonic=Math.round(clamp(data?.harmonic??2,1,8));
+      returnPhase=Number.isFinite(data?.returnPhase)?clamp(data.returnPhase,early,late):null;
+    },
+    destroy(){surface.canvas.removeEventListener('keydown',nudge);unbind();surface.destroy();}
   };
 }

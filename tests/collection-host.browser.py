@@ -98,17 +98,92 @@ async def run(base,gpu=False):
                 dimensions=[]
                 for width,height in [(1180,820),(844,390),(390,844)]:
                     await page.set_viewport_size({'width':width,'height':height});await page.wait_for_timeout(120)
-                    await page.wait_for_function("[...document.querySelectorAll('#stage canvas.instrument-canvas')].every(c=>c.clientWidth>1&&c.clientHeight>1&&Math.abs(c.width-c.clientWidth*Math.min(devicePixelRatio,1.75))<2&&Math.abs(c.height-c.clientHeight*Math.min(devicePixelRatio,1.75))<2)",timeout=5000)
+                    # The touch profile limits backing pixels on large tablets.
+                    await page.wait_for_function("""id=>[...document.querySelectorAll('#stage canvas.instrument-canvas')].every(c=>{
+                      const {width:w,height:h}=c.getBoundingClientRect();
+                      const budget={vesicle:850000,rotor:950000,roses:1000000,'roses-rain':900000,crawl:1000000,receiver:1100000}[id];
+                      const maxDpr=budget&&id!=='roses-rain'?1.5:1.75;
+                      const dpr=Math.min(devicePixelRatio,maxDpr,Math.sqrt((budget||Infinity)/w/h));
+                      return w>1&&h>1&&Math.abs(c.width-w*dpr)<2&&Math.abs(c.height-h*dpr)<2;
+                    })""",arg=id,timeout=5000)
                     layout=await page.evaluate("({bottom:document.querySelector('.bottom-bar').getBoundingClientRect().bottom,viewport:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,stageHeight:document.querySelector('.instrument-scene').getBoundingClientRect().height})")
                     assert abs(layout['bottom']-height)<1 and not layout['overflow'] and layout['stageHeight']>height*.6,(id,layout)
                     dimensions.append([width,height])
                 await page.set_viewport_size({'width':1180,'height':820})
                 report['routes'].append({'id':id,'splitControls':not single,'dimensions':dimensions})
+            # The two Roses editions share a voice, but never a session or a preset.
+            async def choose(id):
+                await page.locator('#collection-toggle').click()
+                await page.locator(f'#collection-list a[data-instrument="{id}"]').click()
+                await loaded(id)
+            await page.evaluate("location.hash='roses'");await loaded('roses')
+            for id,bpm in [('roses',86),('roses-rain',131)]:
+                if id=='roses-rain':await choose(id)
+                await page.locator('#bpm').evaluate("(e,v)=>{e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))}",bpm)
+                await page.locator('#appearance-toggle').click()
+                assert await page.locator('#appearance-preset option[value="0"]').count()==0
+                await page.locator('#save-look').click();await page.locator('#look-name').fill(id)
+                await page.locator('#save-look-form button[type=submit]').click()
+                async with page.expect_download() as download:await page.locator('#export-look').click()
+                export=OUT/f'{id}.json';await (await download.value).save_as(export)
+                assert json.loads(export.read_text())['instrument']==id
+                await page.locator('#appearance [data-close]').click()
+            await page.reload();await loaded('roses-rain')
+            assert await page.locator('#bpm').input_value()=='131'
+            await choose('roses')
+            await page.locator('#appearance-toggle').click()
+            assert await page.locator('#appearance-preset option[value="0"]').text_content()=='roses'
+            await page.locator('#import-look').set_input_files(OUT/'roses-rain.json')
+            await page.wait_for_function("document.querySelector('#toast').textContent==='Choose an export for this instrument'")
+            assert await page.locator('#bpm').input_value()=='86'
+            for id,bpm in [('roses',86),('roses-rain',131)]:
+                saved=await page.evaluate("id=>JSON.parse(localStorage.getItem('duo.instrument.'+id+'.v1'))",id)
+                assert saved['instrument']==id and saved['bpm']==bpm
+            report['independentRoseEditions']=True
             # Every route is also linked from Signal's existing picker.
+            async def signal_probe(route):
+                await route.fulfill(content_type='text/javascript',body=(ROOT/'app.js').read_text()+"""
+                window.__signal={engine,state,scene,livePointers,ringGestures,keys,attacks:0};
+                const soundNote=engine._soundNote.bind(engine);
+                engine._soundNote=(...args)=>{
+                  const voice=soundNote(...args);
+                  if(voice)window.__signal.attacks++;
+                  return voice;
+                };""")
+            await context.route('**/app.js',signal_probe)
             await page.goto(base+'/index.html');signal_range=page.locator('#cutoff');await signal_range.wait_for(state='visible');bounds=await signal_range.bounding_box();rx=bounds['x'];ry=bounds['y']+bounds['height']/2
             await page.mouse.move(rx+bounds['width']*.7,ry);await page.mouse.down();assert float(await signal_range.input_value())>.65
             await page.mouse.move(rx+bounds['width']+80,ry);assert float(await signal_range.input_value())==1
             await page.mouse.up();await signal_range.press('ArrowLeft');assert float(await signal_range.input_value())<1;report['signalTrackScrub']=True
+            # Simulate an OS audio interruption without a blur or pointerup.
+            await page.wait_for_function('window.__signal && __signal.scene.projectSector(0)')
+            point=await page.evaluate("""()=>{
+              const b=document.querySelector('#ring-host').getBoundingClientRect(),scene=__signal.scene;
+              for(let i=0;i<8;i++){
+                const p=scene.projectSector(i),x=b.x+p.x,y=b.y+p.y;
+                if(scene.pickClientPoint(x,y,{surfaceOnly:true}))return {x,y};
+              }
+              throw Error('No projected ring sector');
+            }""")
+            cleared="""!__signal.engine.live.size&&!__signal.livePointers.size&&!__signal.ringGestures.size&&
+              !__signal.keys.size&&!__signal.state.hold&&!__signal.state.playing"""
+            await page.mouse.move(point['x'],point['y']);await page.mouse.down()
+            await page.wait_for_function('__signal.attacks>0&&__signal.livePointers.size===1')
+            await page.evaluate('Tone.getContext().rawContext.suspend()')
+            await page.wait_for_function(cleared)
+            attacks=await page.evaluate('__signal.attacks')
+            await page.mouse.move(point['x']-76,point['y']+54);await page.mouse.up()
+            await page.wait_for_timeout(150)
+            assert await page.evaluate(cleared) and await page.evaluate('__signal.attacks')==attacks
+            await page.locator('#hold').click();await page.locator('#play').click()
+            await page.keyboard.down('a')
+            await page.wait_for_function('__signal.state.hold&&__signal.state.playing&&__signal.engine.live.size')
+            await page.evaluate('Tone.getContext().rawContext.suspend()');await page.wait_for_function(cleared)
+            await page.keyboard.up('a')
+            attacks=await page.evaluate('__signal.attacks')
+            await page.keyboard.down('a');await page.wait_for_function('count=>__signal.attacks>count',arg=attacks)
+            await page.keyboard.up('a');await page.wait_for_function(cleared)
+            report['signalInterruptions']=True
             await page.locator('#collection-toggle').click()
             assert await page.locator('#instrument-menu .im-entry').count()==len(ids)+1
             await page.locator('#instrument-menu a[href="./collection.html#census"]').click();await loaded('census')

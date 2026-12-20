@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
+import {SCALES,degreeToMidi} from './audio.js';
 import {signalRenderProfile,renderPixelRatio,createFrameGate} from './render-performance.js';
 const UI_FONT = getComputedStyle(document.documentElement).getPropertyValue('--ui-font').trim() || 'monospace';
 
@@ -10,7 +11,25 @@ const value = (o, k, d, a = -Infinity, b = Infinity) => clamp(Number.isFinite(+o
 function rng(seed) { let n = seed | 0; return () => { n += 0x6D2B79F5; let t = n; t = Math.imul(t ^ t >>> 15, t | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const markerTime=(a,t,rate=.35)=>a.time>0&&Number.isFinite(a.lfoPhase)?a.lfoPhase*TAU:t*rate*TAU;
 function color(input, fallback) { try { return new THREE.Color(input || fallback); } catch { return new THREE.Color(fallback); } }
-export function sectorEnvelope(angle,envelopes){const u=((angle/TAU*8)%8+8)%8,index=Math.floor(u),t=u-index,s=t*t*(3-2*t);return(Number(envelopes[index])||0)*(1-s)+(Number(envelopes[(index+1)%8])||0)*s;}
+export function sectorEnvelope(angle,envelopes){const n=envelopes.length,u=((angle/TAU*n)%n+n)%n,index=Math.floor(u),t=u-index,s=t*t*(3-2*t);return(Number(envelopes[index])||0)*(1-s)+(Number(envelopes[(index+1)%n])||0)*s;}
+
+// The core and the two flanks of the torus each get one register. Dividing
+// the whole disc in thirds strands almost every bead in the highest octave
+// on thin rings. Keep an inner register even when the tube fills the hole.
+export function ringRegister(radius,major,minor){
+  const inner=Math.max(major*.45,major-minor);
+  const band=radius<inner?radius/inner:radius<major?1+(radius-inner)/(major-inner):2+(radius-major)/minor;
+  return clamp(band/3,0,.999999);
+}
+export function ringPitchPosition(midi,{root=50,scale='dorian'}={}){
+  if(!Number.isFinite(midi))return null;
+  const notes=SCALES[scale]||SCALES.dorian,offset=midi-Math.round(root);
+  const sector=notes.indexOf((offset%12+12)%12);
+  if(sector<0)return null;
+  return {sector,band:Math.floor(offset/12),angle:(sector+.5)/notes.length,midi};
+}
+const pitchNames=['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'];
+const pitchName=midi=>pitchNames[midi%12];
 export function beadBreathParameters(u,w,seed=42){const hash=k=>{const n=Math.sin(u*127.1+w*311.7+seed*19.19+k*74.7)*43758.5453123;return n-Math.floor(n);};return[hash(1)*TAU,hash(2)*TAU,.68+hash(3)*.74];}
 export function beadBreathing(u,w,time,amount=.14,rate=8,seed=42){const [a,b,speed]=beadBreathParameters(u,w,seed),phase=time*rate*TAU/60*speed;return 1+amount*(.65*Math.sin(phase+a)+.35*Math.sin(phase*.61+b));}
 const zoomClearance=zoom=>1+.12*(2.5/clamp(Number.isFinite(zoom)?zoom:1,.5,2.5)-1);
@@ -71,6 +90,9 @@ export class RingScene {
       this.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;'; this.canvas.setAttribute('aria-hidden','true'); host.prepend(this.canvas);
       this.ctx = this.canvas.getContext('2d'); this.fallback = true;
     }
+    this.dial=document.createElement('canvas');this.dial.className='ring-dial';this.dial.setAttribute('aria-hidden','true');
+    this.dial.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;';
+    this.dialContext=this.dial.getContext('2d');host.append(this.dial);
     this.observer = new ResizeObserver(() => this.resize()); this.observer.observe(host); this.resize();
     this.tick = this.tick.bind(this); this.raf = requestAnimationFrame(this.tick);
   }
@@ -91,17 +113,23 @@ export class RingScene {
     this.environment = this.makeEnvironment(); this.scene.environment = this.environment.texture;
     this.material = new THREE.MeshPhysicalMaterial({ color: '#fff6e1', metalness: .75, roughness: .3, clearcoat: .22, clearcoatRoughness: .14, envMapIntensity: 1.25 });
     this.rippleUniforms = { uVoices: { value: Array(8).fill(0) }, uTouches: { value: Array.from({length:8},()=>new THREE.Vector4(0,0,0,24)) }, uViewport:{value:new THREE.Vector2(1,1)},uTouchLocal:{value:Array.from({length:8},()=>new THREE.Vector4(0,0,0,.65))},uBreath:{value:.14},uBreathRate:{value:8},uBreathTime:{value:0}, uReference: { value: 0 }, uTime: { value: 0 }, uEnergy: { value: 0 }, uTurbulence: { value: .2 }, uNote: { value: 0 }, uSignalColor: { value: new THREE.Color('#ffc58b') } };
+    this.rippleUniforms.uDegrees={value:new Float32Array(12)};
+    this.rippleUniforms.uDegreeCount={value:7};
     this.material.onBeforeCompile = shader => {
       Object.assign(shader.uniforms, this.rippleUniforms);
-      shader.vertexShader = 'uniform float uTime; uniform float uEnergy; uniform float uTurbulence; uniform float uVoices[8]; uniform vec4 uTouches[8]; uniform vec2 uViewport; uniform vec4 uTouchLocal[8]; uniform float uBreath,uBreathRate,uBreathTime; attribute vec2 aRingUV; attribute vec3 aBreath; uniform float uReference; varying float vSignal;\n' + shader.vertexShader;
+      shader.vertexShader = 'uniform float uTime; uniform float uEnergy; uniform float uTurbulence; uniform float uDegrees[12]; uniform int uDegreeCount; uniform vec4 uTouches[8]; uniform vec2 uViewport; uniform vec4 uTouchLocal[8]; uniform float uBreath,uBreathRate,uBreathTime; attribute vec2 aRingUV; attribute vec3 aBreath; uniform float uReference; varying float vSignal;\n' + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
         vSignal=0.;
         #ifdef USE_INSTANCING
         vec3 center=instanceMatrix[3].xyz;float angle=aRingUV.x;
-        float sectorSignal=0.;float touchSignal=0.;
+        // Only the two adjacent pitch centres contribute at this angle.
+        float count=float(uDegreeCount);
+        float u=mod((.5-angle*.1591549431)*count-.5,count);
+        int left=min(int(floor(u)),uDegreeCount-1);
+        float sectorSignal=mix(uDegrees[left],uDegrees[(left+1)%uDegreeCount],smoothstep(0.,1.,fract(u)));
+        float touchSignal=0.;
         for(int voice=0;voice<8;voice++){
-          float delta=acos(clamp(cos(angle-float(voice)*.785398163),-1.,1.));
-          sectorSignal+=(1.-smoothstep(0.,.785398163,delta))*uVoices[voice];
+          if(uTouches[voice].z<=0.)continue;
           float touchDistance=distance(center,uTouchLocal[voice].xyz);
           touchSignal=max(touchSignal,(1.-smoothstep(uTouchLocal[voice].w*.3,uTouchLocal[voice].w,touchDistance))*uTouches[voice].z);
         }
@@ -202,14 +230,6 @@ export class RingScene {
     const edgeGeometry=new THREE.EdgesGeometry(petalGeometry,18);
     for(let i=0;i<this.coreCellData.length;i++){const edges=new THREE.LineSegments(edgeGeometry,this.coreLineMaterial);edges.matrixAutoUpdate=false;edges.renderOrder=2;this.coreHull.add(edges);}
     this.modulationMarker=new THREE.Mesh(new THREE.IcosahedronGeometry(.07,1),new THREE.MeshBasicMaterial({color:'#6eff8e',wireframe:true,transparent:true,opacity:.9}));this.ringGroup.add(this.modulationMarker);
-    this.voiceLabels=[];
-    for(let index=0;index<8;index++){
-      const canvas=document.createElement('canvas');canvas.width=128;canvas.height=64;
-      const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
-      const material=new THREE.SpriteMaterial({map:texture,transparent:true,depthTest:false,depthWrite:false,toneMapped:false});
-      const sprite=new THREE.Sprite(material);sprite.scale.set(.35,.175,1);sprite.renderOrder=10;this.ringGroup.add(sprite);
-      this.voiceLabels.push({canvas,texture,sprite,text:''});
-    }
     this._coreDummy=new THREE.Object3D();this.buildParameterGuides();
   }
 
@@ -273,9 +293,9 @@ export class RingScene {
       echo.geometry.attributes.position.needsUpdate=true;echo.material.color.copy(colorSignal);echo.material.opacity=r.delay*.48*Math.pow(.25+r.feedback,k)*(.6+this.energy*2);
     });
     this.reverbHalo.scale.setScalar((major+minor)*(1.05+r.reverb*.8));this.reverbHalo.material.uniforms.tint.value.copy(colorCore);this.reverbHalo.material.uniforms.amount.value=r.reverb*(.6+this.energy*1.5);
-    const scales={major:[0,2,4,5,7,9,11],minor:[0,2,3,5,7,8,10],dorian:[0,2,3,5,7,9,10],pentatonic:[0,3,5,7,10]},intervals=scales[r.scale]||scales.dorian;
+    const intervals=SCALES[r.scale]||SCALES.dorian;
     this.stepMarkers.forEach((marker,i)=>{
-      marker.visible=i<r.length;const step=r.steps[i]||{note:i%7,velocity:.7,active:true},degree=Math.round(Number(step.note)||0),pitch=intervals[((degree%intervals.length)+intervals.length)%intervals.length]+12*Math.floor(degree/intervals.length);
+      marker.visible=i<r.length;const step=r.steps[i]||{note:i%intervals.length,velocity:.7,active:true},pitch=degreeToMidi(step.note,48,r.scale)-48;
       const theta=(i+(i%2?r.swing*.55:0))/r.length*TAU-Math.PI*.5;
       const radius=major+minor+.22+pitch/24*.13;marker.position.set(Math.cos(theta)*radius,Math.sin(theta)*radius,.03);
       const selected=a.sequencePlaying===true&&i===r.step;marker.scale.setScalar((.6+value(step,'velocity',.7,.1,1)*.7)*(selected?1.8:1));marker.material.color.copy(selected?colorSignal:colorCore).offsetHSL((r.root-50)*.012,0,0);marker.material.opacity=step.active===false?.12:selected?.95:.3+value(step,'velocity',.7,.1,1)*.25;
@@ -298,7 +318,7 @@ export class RingScene {
     a=this.signalActivity(a,frozen);
     const reference=!!p.reference, major=value(v,'ringRadius',1.7),minor=value(v,'ringThickness',.55),r=this.response||this.parameterState(a,.016);
     const voices=Array.isArray(a.voices)?a.voices:[];
-    if(!frozen){for(let i=0;i<8;i++){const voice=voices.find(x=>x.index===i);this.rippleUniforms.uVoices.value[i]=clamp(Number(voice?.envelope)||0,0,1);}}
+    for(let i=0;i<8;i++){const voice=voices.find(x=>x.index===i);this.rippleUniforms.uVoices.value[i]=clamp(Number(voice?.envelope)||0,0,1);}
     const envelopes=this.rippleUniforms.uVoices.value;
     this.cage.visible=false;
     this.coreGroup.visible=true;this.coreGroup.scale.setScalar(Math.max(.3,(major-minor)*(.69+r.brightness*.27)));this.updateParameterGuides(v,p,a,phase,r);
@@ -319,12 +339,6 @@ export class RingScene {
     this.coreLineMaterial.opacity=.07+q*.2+effectiveEnergy*.08;
     const markerPhase=markerTime(a,phase,r.lfoRate);
     this.modulationMarker.visible=reference;this.modulationMarker.position.set(Math.cos(markerPhase)*(major+minor+.24+r.lfoDepth*.5),Math.sin(markerPhase)*(major+minor+.24+r.lfoDepth*.5),.1+Math.sin(markerPhase)*r.lfoDepth*.4);
-    for(let i=0;i<8;i++){
-      const item=this.voiceLabels[i],voice=voices.find(x=>x.index===i&&x.envelope>.015),angle=i/8*TAU,r=major+minor+.2;
-      item.sprite.position.set(Math.cos(angle)*r,Math.sin(angle)*r,.13);item.sprite.visible=reference;
-      const text=voice?String(voice.midi):String(i+1).padStart(2,'0'),active=envelopes[i]>.08,signature=text+'-'+active;
-      if(item.text!==signature){const ctx=item.canvas.getContext('2d');ctx.clearRect(0,0,128,64);ctx.font='bold 42px '+UI_FONT;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=active?'#fff6a5':'#e9eaff';ctx.fillText(text,64,32);item.texture.needsUpdate=true;item.text=signature;}
-    }
   }
 
   // Fit in the artwork's local frame; parenting then applies the exact same
@@ -508,9 +522,9 @@ export class RingScene {
       }
     }
     if(![local.x,local.y,local.z].every(Number.isFinite))return null;
-    const radius=Math.hypot(local.x,local.y),outer=Math.max(.01,shape.major+shape.minor);
+    const radius=Math.hypot(local.x,local.y);
     const angle=((Math.atan2(-local.y,local.x)+Math.PI)/TAU+1)%1;
-    return{local:{x:local.x,y:local.y,z:local.z},angle,radius,radial:clamp(radius/outer,0,.999999),kind,instanceId,screen:{x,y}};
+    return{local:{x:local.x,y:local.y,z:local.z},angle,radius,radial:ringRegister(radius,shape.major,shape.minor),kind,instanceId,screen:{x,y}};
   }
 
   createSurfaceAnchor(hit){
@@ -543,21 +557,24 @@ export class RingScene {
   projectSurfaceAnchor(anchor){
     const local=this.resolveSurfaceAnchor(anchor);if(!local)return null;
     if(this.fallback){const v=this.effectiveVisual||this.getVisual()||{},unit=this.fallbackUnit(v),{tilt,rotation}=this.fallbackPose(v),x=local.x*unit,y=-local.y*unit*Math.cos(tilt)-local.z*unit*Math.sin(tilt);return{x:this.size.w*.5+x*Math.cos(rotation)-y*Math.sin(rotation),y:this.size.h*.48+x*Math.sin(rotation)+y*Math.cos(rotation),visible:true,local};}
-    this.ringGroup.updateMatrixWorld(true);this.camera.updateMatrixWorld(true);const point=local.clone().applyMatrix4(this.ringGroup.matrixWorld).project(this.camera);
+    this.ringGroup.updateWorldMatrix(true,false);this.camera.updateMatrixWorld(true);const point=local.clone().applyMatrix4(this.ringGroup.matrixWorld).project(this.camera);
     return{x:(point.x*.5+.5)*this.size.w,y:(1-point.y)*.5*this.size.h,visible:point.z>=-1&&point.z<=1,local};
   }
 
-  showContact(pointerId,clientX,clientY,hit=this.pickClientPoint(clientX,clientY)) {
+  showContact(pointerId,clientX,clientY,hit=this.pickClientPoint(clientX,clientY),pitch) {
     const anchor=this.createSurfaceAnchor(hit);if(!anchor){this.suspendContact(pointerId,clientX,clientY);return;}
 
-    this.contacts??=new Map();let contact=this.contacts.get(pointerId);
+    this.hasPlayed=true;this.contacts??=new Map();let contact=this.contacts.get(pointerId);
+    // A re-articulated note owns a new anchor. Keep the previous one for
+    // its release, including when a queued arp pulse outlives a drag.
+    if(contact?.pitch&&pitch&&contact.pitch.midi!==pitch.midi){this.releaseContact(pointerId);contact=null;}
     if(!contact){
       const element=document.createElement('span');element.className='ring-contact';element.setAttribute('aria-hidden','true');
       element.style.cssText='position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border:1px solid var(--fg,#fff);border-radius:50%;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#ffe579) 18%,transparent),0 0 10px color-mix(in srgb,var(--accent,#ffe579) 45%,transparent);pointer-events:none;z-index:8;';
       const centre=document.createElement('i');centre.style.cssText='position:absolute;left:5px;top:5px;width:2px;height:2px;background:var(--accent,#ffe579);border-radius:50%;';element.append(centre);this.host.append(element);contact={element,clientX,clientY,startedAt:performance.now()/1000,active:true};this.contacts.set(pointerId,contact);
       this.contactHistory??=new Map();const originId='pointer-'+pointerId,history=this.contactHistory.get(originId)||[];history.push(contact);if(history.length>16)history.shift();this.contactHistory.set(originId,history);
     }
-    contact.anchor=anchor;contact.clientX=clientX;contact.clientY=clientY;contact.suspended=false;contact.updatedAt=performance.now()/1000;this.updateContacts();
+    contact.pitch=pitch;contact.angle=hit.angle;contact.anchor=anchor;contact.clientX=clientX;contact.clientY=clientY;contact.suspended=false;contact.updatedAt=performance.now()/1000;this.updateContacts();
   }
 
   updateContacts(){
@@ -606,25 +623,145 @@ export class RingScene {
       contact.local=projected?.local;contact.localRadius=clamp((this.renderedGeometry?.minor??.55)*.8+(this.renderedGeometry?.major??1.7)*.08,.3,1.2);
       const localUniform=this.rippleUniforms?.uTouchLocal?.value[index];if(localUniform&&contact.local)localUniform.set(contact.local.x,contact.local.y,contact.local.z,contact.localRadius);
       if(uniform){uniform.set(contact.x/this.size.w*2-1,1-contact.y/this.size.h*2,contact.visualStrength,contact.radius);this.rippleUniforms.uVoices.value[index]=0;}
-      if(this.voiceLabels?.[index]&&contact.strength>.005)this.voiceLabels[index].sprite.visible=false;
     }
     // Closed gestures need only outlive the release/queued-audio window unless
     // Hold is keeping their arpeggios alive. Existing voices retain their record.
     if(!activity.hold&&this.contactHistory){const now=performance.now()/1000;for(const [id,history]of this.contactHistory){const kept=history.filter(item=>item.active||now-(item.updatedAt??item.startedAt)<12);if(kept.length)this.contactHistory.set(id,kept);else this.contactHistory.delete(id);}}
   }
 
+  updatePitchSignals(activity,v){
+    const sequence=activity.sequence||{},notes=SCALES[sequence.scale]||SCALES.dorian;
+    const root=Math.round(sequence.root??50),count=notes.length;
+    const major=this.renderedGeometry?.major??value(v,'ringRadius',1.7),minor=this.renderedGeometry?.minor??value(v,'ringThickness',.55);
+    const inner=Math.max(major*.45,major-minor),outer=major+minor;
+    this.pitchRadii=[inner*.62,(inner+major)*.5,major+minor*.67,outer+(this.renderedGeometry?.bead??.04)*1.6+.06];
+    this.pitchDepth=[.22,minor*.86,minor*.74,0];
+    this.pitchTwist=0;
+    if(this.fallback){
+      const {tilt,rotation}=this.fallbackPose(v);
+      this.dialPose={unit:this.fallbackUnit(v),sin:Math.sin(tilt),cos:Math.cos(tilt),x:Math.cos(rotation),y:Math.sin(rotation)};
+      this.pitchSide=Math.sign(Math.cos(tilt));
+    }else{
+      this.dialMatrix??=new THREE.Matrix4();
+      this.dialMatrix.multiplyMatrices(this.camera.matrixWorldInverse,this.ringGroup.matrixWorld);
+      this.pitchSide=Math.sign(this.dialMatrix.elements[10]);
+      this.dialMatrix.premultiply(this.camera.projectionMatrix);
+      this.pitchTwist=this.renderedGeometry?.twist??0;
+    }
+    if(activity.playing)this.hasPlayed=true;
+    this.pitchVoices??=new Map();this.pitchVoices.clear();
+    this.degreeLevels??=new Float32Array(12);
+    this.degreeLevels.fill(0);
+    this.dialNotes=notes.map(interval=>({midi:root+interval,level:0,band:0,contacts:[]}));
+    for(const voice of activity.voices||[]){
+      if(!(voice.envelope>.005))continue;
+      const pitch=ringPitchPosition(voice.midi,sequence);
+      if(!pitch)continue;
+      const {sector,band}=pitch,level=clamp(voice.envelope,0,1);
+      this.pitchVoices.set(voice.index,pitch);
+      // Keep the actual contact patch local. Sequence and keyboard lighting
+      // follow the sounding degree, independent of the allocated voice slot.
+      if(!this.contactVoices?.has(voice.index))this.degreeLevels[sector]=Math.max(this.degreeLevels[sector],level);
+      const note=this.dialNotes[sector];
+      if(level>note.level)Object.assign(note,{level,band});
+    }
+    for(const contact of this.contacts?.values()||[]){
+      if(contact.suspended||!contact.pitch)continue;
+      const pitch=ringPitchPosition(contact.pitch.midi,sequence);
+      if(!pitch)continue;
+      const note=this.dialNotes[pitch.sector];
+      note.band=pitch.band;note.level=1;note.contacts.push(contact);
+    }
+    if(this.rippleUniforms?.uDegrees){
+      this.rippleUniforms.uDegrees.value.set(this.degreeLevels);
+      this.rippleUniforms.uDegreeCount.value=count;
+    }
+    return this.degreeLevels.subarray(0,count);
+  }
+
+  // Use the same clockwise fraction and material coordinates as picking.
+  // Prepare the camera transform once per frame, never once per dial vertex.
+  projectPitch(angle,band){
+    const theta=Math.PI-angle*TAU,r=this.pitchRadii[band],x=r*Math.cos(theta),y=r*Math.sin(theta);
+    const z=this.pitchDepth[band]*this.pitchSide+(band===0?0:this.pitchTwist*.45*Math.sin(theta*2-.3));
+    const {w,h}=this.size;
+    if(this.fallback){
+      const pose=this.dialPose,py=-y*pose.cos-z*pose.sin;
+      return {x:w*.5+(x*pose.x-py*pose.y)*pose.unit,y:h*.48+(x*pose.y+py*pose.x)*pose.unit};
+    }
+    this.dialVertex??=new THREE.Vector3();
+    const p=this.dialVertex.set(x,y,z).applyMatrix4(this.dialMatrix);
+    return {x:(p.x*.5+.5)*w,y:(.5-p.y*.5)*h};
+  }
+
+  drawPitchDial(v,p){
+    const c=this.dialContext;if(!c)return;
+    const {w,h}=this.size,count=this.dialNotes.length,origin=this.projectCore();
+    const fg=p.fg||'#f4f4ff',bg=p.bg||'#000',accent=p.accent||'#e83b77';
+    const font=clamp(Math.min(w,h)*.032,10,13)*value(v,'labelScale',1,.9,1.25);
+    c.clearRect(0,0,w,h);c.lineCap='round';c.lineJoin='round';
+    c.textAlign='center';c.textBaseline='middle';c.font='bold '+font+'px '+UI_FONT;
+    const stroke=(ink,width,opacity)=>{c.strokeStyle=ink;c.lineWidth=width;c.globalAlpha=opacity;c.stroke();};
+    const arc=(sector,band,span)=>{
+      c.beginPath();
+      for(let j=0;j<=12;j++){
+        const pt=this.projectPitch((sector+.5+(j/12-.5)*span)/count,band);
+        if(j)c.lineTo(pt.x,pt.y);else c.moveTo(pt.x,pt.y);
+      }
+    };
+    const occupied=[];
+    // Draw active labels first so edge-on views drop obscured neighbours.
+    const order=this.dialNotes.map((_,i)=>i).sort((a,b)=>this.dialNotes[b].level-this.dialNotes[a].level);
+    for(const i of order){
+      const {level,band,midi,contacts}=this.dialNotes[i],active=level>.025;
+      const centre=(i+.5)/count,edge=this.projectPitch(centre,3);
+      const dx=edge.x-origin.x,dy=edge.y-origin.y,len=Math.max(1,Math.hypot(dx,dy));
+      if(p.reference||active){
+        arc(i,3,.93);
+        stroke(bg,active?4:2,.55);
+        stroke(active||i?fg:accent,active?2.3:i?1:1.7,active?.13+.87*Math.sqrt(level):i?.32:.85);
+      }
+      if(active&&band>=0&&band<=2){
+        arc(i,band,.82);
+        stroke(bg,4,level*.64);stroke(fg,1.5,Math.sqrt(level)*.95);
+      }
+      const ladders=!i&&p.reference&&!this.hasPlayed&&!contacts.length?[null]:contacts;
+      for(const contact of ladders){
+        const angle=contact?.angle??centre;
+        const points=[0,1,2].map(register=>this.projectPitch(angle,register));
+        c.beginPath();points.forEach(({x,y},j)=>j?c.lineTo(x,y):c.moveTo(x,y));
+        stroke(bg,3,contact?.8:.35);stroke(fg,1,contact?.9:.5);
+        points.forEach(({x,y},j)=>{
+          const on=!!contact&&j===contact.pitch.band;
+          c.beginPath();c.arc(x,y,on?5:contact?3.3:2.1,0,TAU);
+          c.globalAlpha=contact?1:.84;c.fillStyle=on?fg:bg;c.fill();
+          stroke(on?bg:fg,on?1.8:1.3,contact?1:.82);
+        });
+      }
+      if(v.copyVisibility==='none'||(!p.reference&&!active))continue;
+      const x=edge.x+dx/len*(font+3),y=edge.y+dy/len*(font+3);
+      if(x<font||x>w-font||y<font*.6||y>h-font*.6||occupied.some(pt=>Math.abs(pt.x-x)<font*2.3&&Math.abs(pt.y-y)<font*1.3))continue;
+      occupied.push({x,y});
+      const name=pitchName(midi)+(active?String(Math.floor(midi/12)-1+band):'');
+      c.strokeStyle=bg;c.lineWidth=3;c.globalAlpha=.94;c.strokeText(name,x,y);
+      c.fillStyle=active||i?fg:accent;c.globalAlpha=active||!i?1:.78;c.fillText(name,x,y);
+    }
+    c.globalAlpha=1;
+  }
+
   projectSector(index) {
     const contact=this.contactVoices?.get(Number(index));if(contact?.strength>.005)return{x:contact.x,y:contact.y};
+    const pitch=this.pitchVoices?.get(Number(index));if(pitch)return this.projectPitch(pitch.angle,clamp(pitch.band,0,2));
     const angle=((Number(index)||0)%8)/8*TAU,v=this.effectiveVisual||this.getVisual()||{},major=this.renderedGeometry?.major??value(v,'ringRadius',1.7),minor=this.renderedGeometry?.minor??value(v,'ringThickness',.55);
     if(this.fallback){const unit=this.fallbackUnit(v),{tilt,rotation}=this.fallbackPose(v),x=Math.cos(angle)*major*unit,y=Math.sin(angle)*major*unit*Math.cos(tilt)-minor*unit*.6*Math.sin(tilt);return{x:this.size.w*.5+x*Math.cos(rotation)-y*Math.sin(rotation),y:this.size.h*.48+x*Math.sin(rotation)+y*Math.cos(rotation)};}
-    this.ringGroup.updateMatrixWorld(true);this.camera.updateMatrixWorld(true);
+    this.ringGroup.updateWorldMatrix(true,false);this.camera.updateMatrixWorld(true);
     const point=new THREE.Vector3(Math.cos(angle)*major,Math.sin(angle)*major,minor*.6);this.ringGroup.localToWorld(point);point.project(this.camera);
     return{x:(point.x*.5+.5)*this.size.w,y:(-.5*point.y+.5)*this.size.h};
   }
 
   projectCore() {
     if(this.fallback)return{x:this.size.w*.5,y:this.size.h*.48};
-    this.ringGroup.updateMatrixWorld(true);this.camera.updateMatrixWorld(true);
+    this.ringGroup.updateWorldMatrix(true,false);this.camera.updateMatrixWorld(true);
     const point=new THREE.Vector3().setFromMatrixPosition(this.ringGroup.matrixWorld).project(this.camera);
     return{x:(point.x*.5+.5)*this.size.w,y:(-.5*point.y+.5)*this.size.h};
   }
@@ -724,6 +861,9 @@ export class RingScene {
     // remain in CSS pixels; only the backing buffers change resolution.
     const mobile=this.renderProfile.mobile,limits=this.qualityReduced&&!mobile?{...this.renderProfile.ring,maxDpr:1}:this.renderProfile.ring;
     const ratio=renderPixelRatio(w,h,globalThis.devicePixelRatio||1,limits,this.qualityReduced&&mobile ? .8 : 1);
+    const dialRatio=Math.min(1.5,ratio);
+    this.dial.width=Math.max(1,Math.round(w*dialRatio));this.dial.height=Math.max(1,Math.round(h*dialRatio));
+    this.dialContext?.setTransform(this.dial.width/w,0,0,this.dial.height/h,0,0);
     if(this.fallback){this.canvas.width=Math.max(1,Math.floor(w*ratio));this.canvas.height=Math.max(1,Math.floor(h*ratio));this.ctx?.setTransform(ratio,0,0,ratio,0,0);return;}
     if(this.renderer.getPixelRatio()!==ratio)this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();
@@ -739,7 +879,7 @@ export class RingScene {
     if(!frozen)this.time+=dt*motion;const phase=frozen?value(v,'phase',0,0,1)*TAU*5:this.time;
     const target=clamp(Number(a.energy)||0,0,1);if(!frozen)this.energy+=(target-this.energy)*(1-Math.exp(-dt*(target>this.energy?18:5)));
     const signal=this.signalActivity(a,frozen),response=this.parameterState(signal,Math.min(.2,elapsed)),effective=this.shapeForSound(v,response);this.effectiveVisual=effective;
-    if(this.fallback){this.prepareParticleLayer(now);this.drawFallback(effective,p,signal,phase);this.updateContacts();this.presentParticleLayer();return;}
+    if(this.fallback){this.updateContactSignals(signal);const levels=this.updatePitchSignals(signal,effective);this.prepareParticleLayer(now);this.drawFallback(effective,p,signal,phase,levels);this.drawPitchDial(effective,p);this.updateContacts();this.presentParticleLayer();return;}
     this.updateGeometry(effective);if(value(v,'seed',42)!==this.particleSeed){this.buildParticles(value(v,'seed',42));this.paletteSignature='';}this.updatePalette(v,p);this.updateSignalObjects(effective,p,signal,phase,frozen);
     const speed=value(v,'speed',.12,-2,2),idle=value(v,'idle',.35,0,1),reaction=value(v,'reactivity',.6,0,2);
     const targetRotation=value(v,'rotation',0,-6.3,6.3)+phase*speed*.16;
@@ -759,7 +899,7 @@ export class RingScene {
     this.particles.visible=!p.reference;this.particles.geometry.setDrawRange(0,Math.floor(1800*value(v,'particleDensity',.5,0,1.2)/1.2));this.particleMaterial.uniforms.t.value=phase;this.particleMaterial.uniforms.size.value=value(v,'particleSize',1,.2,3);this.particleMaterial.uniforms.energy.value=this.energy;this.particleMaterial.uniforms.opacity.value=.35+value(v,'trail',.35,0,1)*.5;
     const u=this.postMaterial.uniforms;for(const[k,d,min,max]of[['glow',.45,0,2],['grain',.06,0,1],['vignette',.35,0,1],['contrast',1.08,.5,1.8],['saturation',1,0,2],['blur',0,0,1],['scanlines',0,0,1],['fringe',0,0,1]])u[k].value=value(v,k,d,min,max);
     u.blur.value=value(v,'blur',0,0,4)/4;u.exposure.value=value(v,'exposure',1,.3,2.5);u.temperature.value=value(v,'temperature',0,-1,1);u.tint.value=value(v,'tint',0,-1,1);u.hue.value=value(v,'hue',0,-180,180)*Math.PI/180;u.phase.value=frozen?phase:Math.floor(phase*12);
-    this.updateContactSignals(a);this.updateContacts();this.updateCageOverflow(v);this.prepareParticleLayer(now);
+    this.updateContactSignals(signal);this.updatePitchSignals(signal,effective);this.updateContacts();this.updateCageOverflow(v);this.prepareParticleLayer(now);this.drawPitchDial(v,p);
     this.renderer.setRenderTarget(this.target);this.renderer.render(this.scene,this.camera);
     if(u.glow.value>.001){this.postQuad.material=this.blurMaterial;this.blurMaterial.uniforms.source.value=this.target.texture;this.blurMaterial.uniforms.threshold.value=value(v,'glowThreshold',.55,0,1);const radius=.7+value(v,'glowRadius',.4,0,1)*3.4;
     this.blurMaterial.uniforms.direction.value.set(radius/this.bloomA.width,0);this.renderer.setRenderTarget(this.bloomA);this.renderer.render(this.postScene,this.postCamera);
@@ -769,18 +909,28 @@ export class RingScene {
     // A suspended tab can resume without a hidden RAF. Do not interpret that
     // isolated gap as a slow GPU and permanently reduce its quality.
     if(elapsed>0&&elapsed<.25)this.frameAverage=(this.frameAverage??.016)*.96+elapsed*.04;
-    if(this.frame>90&&!this.qualityReduced&&this.frameAverage>.028&&elapsed<.25){this.qualityReduced=true;this.target.samples=0;this.target.dispose();this.resize();}
+    // Ninety frames can take many seconds on a software GPU. Respond
+    // earlier to sustained stalls, retaining bead count and material UVs.
+    this.slowFrames=elapsed>.065&&elapsed<2?(this.slowFrames||0)+1:0;
+    if(!this.qualityReduced&&(this.slowFrames>=5||(this.frame>90&&this.frameAverage>.028&&elapsed<.25))){
+      this.qualityReduced=true;this.target.samples=0;this.target.dispose();this.resize();
+    }
+    if(this.slowFrames>=5&&!this.simpleBeads){
+      this.simpleBeads=true;
+      this.sphereGeometry.dispose();
+      this.beads.geometry=this.sphereGeometry=new THREE.SphereGeometry(1,8,6);
+      this.geometrySignature='';this.updateGeometry(effective,true);
+    }
   }
 
-  drawFallback(v,p,a,t) {
+  drawFallback(v,p,a,t,envelopes) {
     a=this.signalActivity(a,!!v.freeze);
     const c=this.ctx;if(!c)return;const{w,h}=this.size,reference=!!p.reference;c.clearRect(0,0,w,h);
     const cx=w*.5,cy=h*.48,R=this.fallbackUnit(v)*value(v,'ringRadius',1.7),r=R*value(v,'ringThickness',.55)/value(v,'ringRadius',1.7),{tilt,rotation}=this.fallbackPose(v);
     const screen=(x,y)=>({x:cx+(x-cx)*Math.cos(rotation)-(y-cy)*Math.sin(rotation),y:cy+(x-cx)*Math.sin(rotation)+(y-cy)*Math.cos(rotation)});
     c.save();c.translate(cx,cy);c.rotate(rotation);c.translate(-cx,-cy);this.fallbackCore=[];
-    const accent=p.accent||'#ffe579',fg=p.fg||'#f4f4ff',voices=Array.isArray(a.voices)?a.voices:[];
-    this.updateContactSignals(this.getActivity());
-    const envelopes=Array.from({length:8},(_,i)=>this.contactVoices.has(i)?0:clamp(Number(voices.find(x=>x.index===i)?.envelope)||0,0,1));
+    const accent=p.accent||'#ffe579',fg=p.fg||'#f4f4ff';
+    if(!envelopes){this.updateContactSignals(a);envelopes=this.updatePitchSignals(a,v);}
     if(reference){
       const padding=Math.max(4,R*.07),beadRadius=Math.max(1.3,R*.026)*1.35,halfWidth=R+r+beadRadius+padding,halfHeight=R*Math.abs(Math.cos(tilt))+r+beadRadius+padding;
       this.fallbackCageBounds={left:cx-halfWidth,right:cx+halfWidth,top:cy-halfHeight,bottom:cy+halfHeight,rotation};
@@ -790,29 +940,86 @@ export class RingScene {
       c.globalAlpha=1;
     }
     const response=this.response||this.parameterState(a,.016),coreRadius=R*(.46+response.brightness*.27),polySides=response.waveform==='square'?4:response.waveform==='triangle'?3:response.waveform==='sawtooth'?5:8;
-    const drawCore=()=>{for(let i=0;i<(reference?30:0);i++){const angle=i*2.39996,radius=Math.sqrt(i/30)*coreRadius,x=cx+Math.cos(angle)*radius,y=cy+Math.sin(angle)*radius*Math.cos(tilt),size=R*.14*(1+this.energy*.1),polygon=[];c.beginPath();for(let j=0;j<polySides;j++){const theta=j/polySides*TAU,px=x+Math.cos(theta)*size,py=y+Math.sin(theta)*size*.8;polygon.push(screen(px,py));if(j)c.lineTo(px,py);else c.moveTo(px,py);}c.closePath();this.fallbackCore.push(polygon);c.fillStyle=reference?['#4ae2ef','#59d4fa','#47ceac','#54b9d8'][i%4]:p.secondary;c.globalAlpha=.6+this.energy*.3;c.fill();c.strokeStyle=reference?'#8defff':fg;c.lineWidth=.5;c.stroke();}c.globalAlpha=1;};
-    const beads=[];const rows=reference?80:100,cols=reference?20:25;
-    for(let i=0;i<rows;i++)for(let j=0;j<cols;j++){const u=i/rows*TAU,vv=j/cols*TAU;const x=(R+r*Math.cos(vv))*Math.cos(u),y=(R+r*Math.cos(vv))*Math.sin(u),z=r*Math.sin(vv);const sector=Math.round(u/TAU*8)%8;beads.push({x:cx+x,y:cy+y*Math.cos(tilt)-z*Math.sin(tilt),z:y*Math.sin(tilt)+z*Math.cos(tilt),lit:.55+.45*(.5+.5*Math.sin(vv-u)),sector,instanceId:i*cols+j,u,w:vv,local:{x:x/(R/value(v,'ringRadius',1.7)),y:-y/(R/value(v,'ringRadius',1.7)),z:z/(R/value(v,'ringRadius',1.7))}});}
-    beads.sort((a,b)=>a.z-b.z);const size=Math.max(1.3,R*(reference?.026:.023));
+    const drawCore=()=>{
+      // Fill the gaps between facets with a playable disk. Its visible
+      // perimeter is also the fallback pick polygon for the low register.
+      const outline=[];
+      c.beginPath();
+      for(let i=0;i<24;i++){
+        const theta=i/24*TAU,x=cx+Math.cos(theta)*coreRadius,y=cy+Math.sin(theta)*coreRadius*Math.cos(tilt);
+        outline.push(screen(x,y));if(i)c.lineTo(x,y);else c.moveTo(x,y);
+      }
+      c.closePath();c.fillStyle=p.secondary||accent;c.globalAlpha=.52;c.fill();this.fallbackCore.push(outline);
+      for(let i=0;i<30;i++){
+        const angle=i*2.39996,radius=Math.sqrt(i/30)*coreRadius,x=cx+Math.cos(angle)*radius,y=cy+Math.sin(angle)*radius*Math.cos(tilt),size=R*.17*(1+this.energy*.1),polygon=[];
+        c.beginPath();
+        for(let j=0;j<polySides;j++){
+          const theta=j/polySides*TAU,px=x+Math.cos(theta)*size,py=y+Math.sin(theta)*size*.8;
+          polygon.push(screen(px,py));if(j)c.lineTo(px,py);else c.moveTo(px,py);
+        }
+        c.closePath();this.fallbackCore.push(polygon);c.fillStyle=[p.secondary||accent,accent,p.secondary||accent,fg][i%4];
+        c.globalAlpha=.55+this.energy*.3;c.fill();c.strokeStyle=fg;c.lineWidth=.5;c.stroke();
+      }
+      c.globalAlpha=1;
+    };
+    const size=Math.max(1.3,R*(reference?.026:.023)),seed=value(v,'seed',42),major=value(v,'ringRadius',1.7);
+    const layout=[cx,cy,R,r,major,tilt,reference,seed,fg,accent].join('|');
+    // The fallback only changes geometry on edits or navigation. Reuse the
+    // depth sort, gradients and breathing phases during a performance.
+    if(layout!==this.fallbackLayout){
+      const beads=[],rows=reference?80:100,cols=reference?20:25,unit=R/major;
+      for(let i=0;i<rows;i++)for(let j=0;j<cols;j++){
+        const u=i/rows*TAU,vv=j/cols*TAU,x=(R+r*Math.cos(vv))*Math.cos(u),y=(R+r*Math.cos(vv))*Math.sin(u),z=r*Math.sin(vv);
+        beads.push({x:cx+x,y:cy+y*Math.cos(tilt)-z*Math.sin(tilt),z:y*Math.sin(tilt)+z*Math.cos(tilt),
+          lit:.55+.45*(.5+.5*Math.sin(vv-u)),instanceId:i*cols+j,u,w:vv,breath:beadBreathParameters(u,vv,seed),
+          local:{x:x/unit,y:-y/unit,z:z/unit}});
+      }
+      this.fallbackBeads=beads.sort((a,b)=>a.z-b.z);this.fallbackLayout=layout;
+    }
+    const breath=this.reducedMotion?.matches?0:value(v,'beadBreath',.14,0,.25),time=(this.time||0)*value(v,'beadBreathRate',8,2,20)*TAU/60;
     let midplanePainted=false;const drawMidplane=()=>{this.drawFallbackParticleLayer();drawCore();midplanePainted=true;};
-    for(const b of beads){if(!midplanePainted&&b.z>=0)drawMidplane();const point=screen(b.x,b.y);b.screenX=point.x;b.screenY=point.y;let active=sectorEnvelope(b.u,envelopes);for(const touch of this.contactVoices.values()){const radius=touch.local?touch.localRadius:touch.radius,distance=touch.local?Math.hypot(b.local.x-touch.local.x,b.local.y-touch.local.y,b.local.z-touch.local.z):Math.hypot(point.x-touch.x,point.y-touch.y),t=clamp((distance-radius*.3)/(radius*.7),0,1);active=Math.max(active,(1-t*t*(3-2*t))*touch.visualStrength);}const gradient=c.createRadialGradient(b.x-size*.32,b.y-size*.4,size*.08,b.x,b.y,size);gradient.addColorStop(0,active>.08?'#fffdd3':reference?'#e4deef':fg);gradient.addColorStop(.45,active>.08?'#fff1a2':reference?'#b3a8cb':accent);gradient.addColorStop(1,reference?'#5a527a':'#171a18');c.fillStyle=gradient;c.globalAlpha=.78+b.lit*.22;c.beginPath();b.radius=size*(beadBreathing(b.u,b.w,this.time||0,this.reducedMotion?.matches?0:value(v,'beadBreath',.14,0,.25),value(v,'beadBreathRate',8,2,20),value(v,'seed',42))+active*.1);c.arc(b.x,b.y,b.radius,0,TAU);c.fill();}this.fallbackBeads=beads;if(!midplanePainted)drawMidplane();c.globalAlpha=1;
+    for(const b of this.fallbackBeads){
+      if(!midplanePainted&&b.z>=0)drawMidplane();
+      const point=screen(b.x,b.y);b.screenX=point.x;b.screenY=point.y;
+      let active=sectorEnvelope(Math.PI+b.u-Math.PI/envelopes.length,envelopes);
+      for(const touch of this.contactVoices.values()){
+        if(!touch.visualStrength)continue;
+        const radius=touch.local?touch.localRadius:touch.radius;
+        const distance=touch.local?Math.hypot(b.local.x-touch.local.x,b.local.y-touch.local.y,b.local.z-touch.local.z):Math.hypot(point.x-touch.x,point.y-touch.y);
+        const t=clamp((distance-radius*.3)/(radius*.7),0,1);active=Math.max(active,(1-t*t*(3-2*t))*touch.visualStrength);
+      }
+      const key=active>.08?'bright':'rest';
+      if(!b[key]){
+        const gradient=c.createRadialGradient(b.x-size*.32,b.y-size*.4,size*.08,b.x,b.y,size);
+        gradient.addColorStop(0,active>.08?fg:reference?'#e4deef':fg);
+        gradient.addColorStop(.45,active>.08?accent:reference?'#b3a8cb':accent);
+        gradient.addColorStop(1,reference?'#5a527a':'#171a18');b[key]=gradient;
+      }
+      const [a1,a2,rate]=b.breath,phase=time*rate;
+      b.radius=size*(1+breath*(.65*Math.sin(phase+a1)+.35*Math.sin(phase*.61+a2))+active*.1);
+      c.fillStyle=b[key];c.globalAlpha=.78+b.lit*.22;c.beginPath();c.arc(b.x,b.y,b.radius,0,TAU);c.fill();
+    }
+    if(!midplanePainted)drawMidplane();c.globalAlpha=1;
     // The low-cost fallback retains the same parameter guides on a clear canvas.
     const total=response.attack+response.decay+.5+response.release;
     c.strokeStyle=p.secondary||'#79d9ff';c.globalAlpha=.38;c.lineWidth=1;c.beginPath();
     for(let i=0;i<=128;i++){const at=i/128*total;let env;if(at<response.attack)env=at/response.attack;else if(at<response.attack+response.decay)env=response.sustain+(1-response.sustain)*(1-(at-response.attack)/response.decay)**2;else if(at<response.attack+response.decay+.5)env=response.sustain;else env=response.sustain*Math.max(0,1-(at-response.attack-response.decay-.5)/response.release)**2;const angle=i/128*TAU-Math.PI*.5,radius=R*(.67-.15*(1-env));const x=cx+Math.cos(angle)*radius,y=cy+Math.sin(angle)*radius*Math.cos(tilt)-R*.08;if(i)c.lineTo(x,y);else c.moveTo(x,y);}c.stroke();
     c.strokeStyle=accent;for(let k=0;k<1+Math.ceil(response.feedback/.7*4);k++){c.globalAlpha=response.delay*.5*(.25+response.feedback)**k;c.beginPath();c.ellipse(cx,cy,R*(1.35+k*(.03+response.delay*.12)),R*(1.35+k*(.03+response.delay*.12))*Math.abs(Math.cos(tilt)),0,-.35-k*.2,.45+response.delay*2-k*.2);c.stroke();}c.globalAlpha=1;
-    if(reference){c.font='bold '+Math.max(9,Math.round(R*.085))+'px '+UI_FONT;c.textAlign='center';c.textBaseline='middle';for(let i=0;i<8;i++){const theta=i/8*TAU,voice=voices.find(x=>x.index===i&&x.envelope>.02&&!this.contactVoices.has(i));c.fillStyle=voice?'#fff7ae':'#ecedff';c.fillText(voice?String(voice.midi):String(i+1).padStart(2,'0'),cx+Math.cos(theta)*R*1.4,cy+Math.sin(theta)*R*1.4*Math.cos(tilt));}
+    if(reference){
       const phase=markerTime(a,t,response.lfoRate);c.strokeStyle='#69ff8c';c.lineWidth=1.2;c.beginPath();c.ellipse(cx+Math.cos(phase)*R*(1.4+response.lfoDepth*.3),cy+Math.sin(phase)*R*Math.cos(tilt)*(1.4+response.lfoDepth*.3),R*.055,R*.04,phase,0,TAU);c.stroke();}
     c.restore();
   }
 
   capture() { try {
     if(!this.fallback&&!this.contextLost&&this.renderer){this.postQuad.material=this.postMaterial;this.renderer.setRenderTarget(null);this.renderer.render(this.postScene,this.postCamera);}
-    return this.canvas.toDataURL('image/png');
+    if(!this.dialContext)return this.canvas.toDataURL('image/png');
+    const capture=document.createElement('canvas');capture.width=this.canvas.width;capture.height=this.canvas.height;
+    const c=capture.getContext('2d');c.drawImage(this.canvas,0,0);c.drawImage(this.dial,0,0,capture.width,capture.height);
+    return capture.toDataURL('image/png');
   } catch { return null; } }
   dispose() {
     this.disposed=true;this.releaseParticleLayer();this.particleTexture?.dispose();this.clearContacts();cancelAnimationFrame(this.raf);this.observer?.disconnect();this.cageOverflow?.svg.remove();
     if(this.scene)this.scene.traverse(o=>{o.geometry?.dispose();if(o.material){(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});
-    this.voiceLabels?.forEach(item=>item.texture.dispose());this.target?.dispose();this.bloomA?.dispose();this.bloomB?.dispose();this.postMaterial?.dispose();this.blurMaterial?.dispose();this.postQuad?.geometry.dispose();this.environment?.dispose();this.renderer?.dispose();this.canvas.remove();
+    this.dial.remove();this.target?.dispose();this.bloomA?.dispose();this.bloomB?.dispose();this.postMaterial?.dispose();this.blurMaterial?.dispose();this.postQuad?.geometry.dispose();this.environment?.dispose();this.renderer?.dispose();this.canvas.remove();
   }
 }

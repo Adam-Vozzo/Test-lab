@@ -5,7 +5,71 @@
 // has a machined bezel, a phosphor that glows faintly even when idle, convex
 // glass that darkens toward its rim and carries a soft reflection, and slide
 // controls with real slots and caps.
-import {TAU,clamp,rgba} from './kit.js';
+import {TAU,clamp,rgba,label,line} from './kit.js';
+
+// The engraved scale and the touch surface share these endpoints, including
+// the sub-octave range. Only suppress lettering when the pane is very narrow.
+export const ratioMarks=[[1,4],[1,2],[1,1],[3,2],[2,1],[5,2],[3,1],[7,2],[4,1]]
+ .map(([p,q])=>({p,q,ratio:p/q,text:`${p}:${q}`}));
+export const ratioX=(g,ratio)=>g.left+(ratio-.25)/3.75*g.span;
+
+export function drawRatioScale(c,g,v,ratio,cents,locked,touching){
+ const ink=v.phaseColour,accent=locked?v.polarColour:ink,x=ratioX(g,ratio),y=g.rail;
+ const size=g.span<335?9:11;
+ line(c,[[g.left,y+10],[g.left+g.span,y+10]],rgba(ink,.31),1);
+ for(const mark of ratioMarks){
+  const at=ratioX(g,mark.ratio),selected=mark.ratio===ratio;
+  const show=g.span>=300||mark.ratio===1.5||mark.ratio===1||mark.ratio===4||
+    (g.span>156&&(mark.q===1||mark.ratio===.5))||(g.span>196&&mark.ratio>.5);
+  c.fillStyle=rgba(ink,.5);c.fillRect(at-.5,y+7,1,5);
+  if(show)label(c,mark.text,at,y,selected?accent:rgba(ink,.78),size,'center');
+ }
+ c.fillStyle=accent;c.beginPath();c.moveTo(x,y+13);c.lineTo(x-4,y+7);c.lineTo(x+4,y+7);c.fill();
+ const {glass}=g,cy=g.cy-Math.sign(cents)*g.dead-cents*(g.range-g.dead)/40;
+ c.save();c.beginPath();c.rect(glass.x,glass.y,glass.w,glass.h);c.clip();
+ // The vertical vernier stays on the same axis while the finger bends B.
+ c.strokeStyle=rgba(ink,touching?.55:.24);c.lineWidth=1;c.setLineDash([2,5]);
+ c.beginPath();c.moveTo(x,glass.y);c.lineTo(x,glass.y+glass.h);c.stroke();c.setLineDash([]);
+ for(const sign of [-1,1]){
+  const edge=sign<0?glass.x:glass.x+glass.w;
+  line(c,[[edge,g.cy],[edge-sign*12,g.cy]],rgba(ink,.82),1.6);
+ }
+ c.strokeStyle=rgba(ink,touching?1:.72);c.lineWidth=1.3;c.beginPath();c.arc(x,cy,touching?7:5,0,TAU);c.stroke();
+ c.fillStyle=ink;c.fillRect(x-1.5,cy-1.5,3,3);c.restore();
+}
+
+// One luminous return on the XY tube. Draw it above both the WebGL and the
+// canvas trace, using exactly the same quantized screen position as the dots.
+export function drawStrike(c,x,y,colour,energy){
+ c.save();c.globalAlpha=energy;
+ const halo=c.createRadialGradient(x,y,0,x,y,19);
+ halo.addColorStop(0,colour);halo.addColorStop(.3,rgba(colour,.58));halo.addColorStop(1,rgba(colour,0));
+ c.fillStyle=halo;c.fillRect(x-19,y-19,38,38);
+ c.strokeStyle=colour;c.lineWidth=1.4;c.beginPath();c.arc(x,y,6,0,TAU);c.stroke();
+ c.fillStyle='#fff8dc';c.beginPath();c.arc(x,y,3,0,TAU);c.fill();c.restore();
+}
+
+// Reserve the selected star's caption first. At high densities a missing
+// neighbour is easier to read than two pitches sharing the same pixels.
+export function placeStarLabels(points,bounds,size){
+ const placed=[];
+ const markers=points.map(p=>({point:p,x:p.x,y:p.y,w:p.selected?16:9,h:p.selected?16:9}));
+ const overlaps=(a,b)=>Math.abs(a.x-b.x)*2<a.w+b.w&&Math.abs(a.y-b.y)*2<a.h+b.h;
+ for(const point of [...points].sort((a,b)=>Number(b.selected)-Number(a.selected))){
+  const w=Math.ceil(point.text.length*size*.65)+4,h=size+3;
+  let fallback;
+  for(const [dx,dy] of [[1,-1],[-1,-1],[1,1],[-1,1]]){
+   const x=point.x+dx*(7+w/2),y=point.y+dy*(4+h/2);
+   if(x-w/2<bounds.left||x+w/2>bounds.right||y-h/2<bounds.top||y+h/2>bounds.bottom)continue;
+   const box={...point,x,y,w,h};
+   if(placed.some(other=>overlaps(box,other)))continue;
+   if(markers.some(other=>other.point!==point&&overlaps(box,other))){if(point.selected)fallback??=box;continue;}
+   placed.push(box);fallback=null;break;
+  }
+  if(fallback)placed.push(fallback);
+ }
+ return placed;
+}
 
 const screw=(c,x,y,r,angle)=>{const g=c.createRadialGradient(x-r*.3,y-r*.3,0,x,y,r);g.addColorStop(0,'#7b8088');g.addColorStop(.6,'#3a3e45');g.addColorStop(1,'#15171b');c.fillStyle=g;c.beginPath();c.arc(x,y,r,0,TAU);c.fill();c.strokeStyle='rgba(0,0,0,.75)';c.lineWidth=Math.max(1,r*.28);c.beginPath();c.moveTo(x-Math.cos(angle)*r*.7,y-Math.sin(angle)*r*.7);c.lineTo(x+Math.cos(angle)*r*.7,y+Math.sin(angle)*r*.7);c.stroke();};
 

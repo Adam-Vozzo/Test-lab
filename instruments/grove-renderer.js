@@ -9,7 +9,7 @@
 // puffs from footfalls. Camera maths works without WebGL, so picking and the
 // 2D fallback share it.
 import * as THREE from '../vendor/three.module.min.js';
-import {SIZE,SEA,EXTENT,materialAt,seeded} from './grove-world.js';
+import {SIZE,SEA,EXTENT,daylightAt,materialAt,seeded} from './grove-world.js';
 
 const TAU=Math.PI*2,clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v)),lerp=(a,b,t)=>a+(b-a)*t;
 const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t);};
@@ -22,6 +22,15 @@ const lin=c=>c.map(v=>v<=.04045?v/12.92:Math.pow((v+.055)/1.055,2.4));
 
 export const SPECIES_COLOUR={hare:'#ffcf7a',frog:'#9be86a',finch:'#ff8a9a',bee:'#ffe04a',firefly:'#e2ff7a'};
 export const DEGREE_COLOURS=['#f2f0e8','#ffd34a','#ff8f5a','#ff6f9a','#c78bff','#7fb2ff','#8fe0d6'];
+
+/** Reduced motion holds the light direction and palette between changes of phase. */
+export function skyDay(day,reduced){
+ if(!reduced)return day;
+ if(day<.21||day>=.79)return 0;
+ if(day<.3)return .26;
+ if(day<.7)return .46;
+ return .74;
+}
 
 /** Sky colours over the day: [zenith, horizon] keyed by time of day. */
 const SKY=[[0,'#0b1430','#1c2a4a'],[.2,'#1a2350','#3a3a66'],[.25,'#5a6fb0','#f3a07a'],[.3,'#6fa6e0','#f6d6a8'],[.5,'#5fa8ec','#cfe8f6'],[.7,'#6a9ad8','#f4cfa0'],[.75,'#584e9a','#f08a6a'],[.8,'#24285a','#4a3a6a'],[1,'#0b1430','#1c2a4a']];
@@ -186,7 +195,7 @@ function modelFactory(){
 
 export class GroveRenderer{
  constructor(host,{mobile=false}={}){
-  this.mobile=mobile;this.ready=false;this.models=new Map();this.particles=[];this.ripples=[];this.owned=[];this.time={value:0};this.wind={value:.6};this.lookKey='';this.flowerKey='';this.view={yaw:-.72,pitch:.34,zoom:1};this.size={w:1,h:1};
+  this.mobile=mobile;this.ready=false;this.models=new Map();this.particles=[];this.ripples=[];this.owned=[];this.time={value:0};this.wind={value:.6};this.lookKey='';this.flowerKey='';this.view={yaw:.28,pitch:.4,zoom:1.13};this.size={w:1,h:1};
   this.camera=new THREE.PerspectiveCamera(34,1,.5,1200);this.target=new THREE.Vector3(SIZE/2,2.5,SIZE/2);this.raycaster=new THREE.Raycaster();
   try{
    const r=this.renderer=new THREE.WebGLRenderer({antialias:!mobile,alpha:true,powerPreference:'high-performance'});
@@ -295,8 +304,8 @@ export class GroveRenderer{
 
  /** Per-frame update and render. */
  draw(world,look,{selected=null,carried=null,reduced=false,level=0,mobile=false}={}){
-  const day=world.day,sky=skyAt(day),sunUp=world.daylight,motion=reduced?0:1;
-  this.lastSky=sky;
+  const day=skyDay(world.day,reduced),sky=skyAt(day),sunUp=daylightAt(day),motion=reduced?0:1;
+  this.lastSky=sky;this.sunUp=sunUp;
   if(!this.ready){this.placeCamera();return;}
   this.time.value=world.time*motion;this.wind.value=(look.wind??.6)*motion;this.build(world,look);this.syncFlowers(world);this.placeCamera();
   // Sun and moon arcs; the key light follows whichever is up.
@@ -317,7 +326,7 @@ export class GroveRenderer{
   for(const m of this.clouds[0]?.children||[])m.material.color.setRGB(...lin(mixc([1,1,1],mixc(sky.horizon,[.4,.45,.7],.5),night*.85)));
   this.syncAnimals(world,look,{selected,carried,reduced,sunUp});
   this.syncLures(world);
-  this.updateParticles(world,look);
+  this.updateParticles(world,reduced?{notes:0}:look);
   this.renderer.render(this.scene,this.camera);
  }
  syncAnimals(world,look,{selected,carried,reduced,sunUp}){
@@ -329,8 +338,9 @@ export class GroveRenderer{
     if(a.species==='firefly'){const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:this.glow,color:'#e8ff7a',transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));halo.scale.setScalar(1.6);model.add(halo);model.userData.halo=halo;}}
    if(a.species==='finch'&&Math.abs(model.userData.voice-a.traits.voice)>.24){this.scene.remove(model);this.models.delete(a.id);continue;}
    const base={hare:2.7,frog:2.5,finch:2.8,bee:2.8,firefly:2.4}[a.species],scale=base*(.75+a.traits.size*.6),t=world.time*(reduced?0:1),d=model.userData;
-   model.position.set(a.x,a.y,a.z);model.rotation.y=-a.heading;model.scale.setScalar(scale);
-   const moving=!!a.move,hop=moving?Math.sin(clamp((world.time-a.move.start)/Math.max(.01,a.move.end-a.move.start))*Math.PI):0;
+   const hover=!reduced&&!a.carried&&!a.move&&(a.species==='bee'||a.species==='firefly')?Math.sin(t*3+a.phase)*.12:0;
+   model.position.set(a.x,a.y+hover,a.z);model.rotation.y=-a.heading;model.scale.setScalar(scale);
+   const moving=!!a.move,hop=moving&&!reduced?Math.sin(clamp((world.time-a.move.start)/Math.max(.01,a.move.end-a.move.start))*Math.PI):0;
    if(a.species==='hare'){d.body.scale.set(1+hop*.08,1-hop*.06+(a.sounding*.08),1);d.ears.rotation.z=a.asleep?-1.1:.1+Math.sin(t*3+a.phase)*.08-hop*.35;d.body.position.y=a.asleep?-.06:0;d.legs.rotation.z=-hop*.6;}
    if(a.species==='frog'){d.throat.scale.set(.16*(1+a.sounding*.8),.1*(1+a.sounding*2.4),.2*(1+a.sounding*.9));d.legs.rotation.z=-hop*.8;d.body.scale.y=1-a.sounding*.08;}
    if(a.species==='finch'){const flap=moving&&a.move.flight?Math.sin(t*28):Math.sin(t*2+a.phase)*.05;d.wingL.rotation.x=-.2-flap*.9;d.wingR.rotation.x=.2+flap*.9;d.jaw.rotation.z=-a.sounding*.5;d.head.rotation.z=a.asleep?-.5:Math.sin(t*1.3+a.phase)*.15+a.sounding*.25;d.body.position.y=a.asleep?-.04:Math.abs(Math.sin(t*6))*a.sounding*.06;}
@@ -340,7 +350,7 @@ export class GroveRenderer{
   }
   for(const [id,model]of this.models)if(!living.has(id)){this.scene.remove(model);this.models.delete(id);}
   const pick=world.animals.find(a=>a.id===(carried||selected));
-  if(pick){const ring=carried?this.carryRing:this.selectRing,other=carried?this.selectRing:this.carryRing;other.visible=false;ring.visible=true;const gy=world.surface(pick.x,pick.z);ring.position.set(pick.x,(carried?gy:pick.y)+.04,pick.z);ring.scale.setScalar(carried?.7+Math.sin(world.time*4)*.05:.9+Math.sin(world.time*3)*.06);}
+  if(pick){const ring=carried?this.carryRing:this.selectRing,other=carried?this.selectRing:this.carryRing;other.visible=false;ring.visible=true;const gy=world.surface(pick.x,pick.z);ring.position.set(pick.x,(carried?gy:pick.y)+.04,pick.z);ring.scale.setScalar(carried?.7+Math.sin(this.time.value*4)*.05:.9+Math.sin(this.time.value*3)*.06);}
   else this.selectRing.visible=this.carryRing.visible=false;
  }
  syncLures(world){
@@ -348,7 +358,7 @@ export class GroveRenderer{
   if(ids!==this.lureKey){this.lureKey=ids;this.lureGroup.clear();const cube=this.lureCube??=this.keep(new THREE.BoxGeometry(.12,.12,.12)),seed=this.lureMaterial??=this.keep(new THREE.MeshStandardMaterial({color:'#e8b84a',roughness:.6,emissive:'#5a3a08'}));
    for(const l of world.lures){const g=new THREE.Group();g.position.set(l.x,l.y,l.z);const r=seeded(l.x*100+l.z);for(let i=0;i<9;i++){const m=new THREE.Mesh(cube,seed);m.position.set((r()-.5)*.6,.06+r()*.06,(r()-.5)*.6);m.rotation.y=r()*3;m.castShadow=true;g.add(m);}
     const beam=new THREE.Sprite(new THREE.SpriteMaterial({map:this.glow,color:'#ffd27a',transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));beam.position.y=.4;beam.scale.set(1.6,1.6,1);g.add(beam);g.userData={born:l.born,until:l.until,beam};this.lureGroup.add(g);}}
-  for(const g of this.lureGroup.children){const left=clamp((g.userData.until-world.time)/6);g.userData.beam.material.opacity=(.35+.25*Math.sin(world.time*3))*left;}
+  for(const g of this.lureGroup.children){const left=clamp((g.userData.until-world.time)/6);g.userData.beam.material.opacity=(.35+.25*Math.sin(this.time.value*3))*left;}
  }
  updateParticles(world,look){
   const show=clamp(look.notes??1),m=new THREE.Matrix4(),q=new THREE.Quaternion(),s=new THREE.Vector3(),p=new THREE.Vector3(),e=new THREE.Euler();let n=0;
@@ -358,14 +368,71 @@ export class GroveRenderer{
   for(const r of this.ripples){const k=(world.time-r.born)/r.life;if(k<0||k>1){r.mesh.visible=false;continue;}r.mesh.visible=show>0;r.mesh.scale.setScalar(.2+k*r.size);r.mesh.material.opacity=(1-k)*.7*show;}
  }
 
- /** Painter's-order top faces when WebGL is unavailable. */
+ /** Paint the same heightfield the pointer hits, including exposed banks.
+  * Clip in blocks and remember sampled heights so orbiting never rebuilds the noise. */
+ paintFallbackGround(c,world,look){
+  const {min,max}=EXTENT,eye=this.camera.position;
+  if(this.fallbackWorld!==world){this.fallbackWorld=world;this.fallbackHeights=new Uint8Array(W*W);}
+  const heights=this.fallbackHeights,height=(x,z)=>{
+   if(x<min||x>=max||z<min||z>=max)return 0;
+   const i=(z-min)*W+x-min;
+   return heights[i]||=world.height(x,z);
+  };
+  const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
+  const box=new THREE.Box3(),cells=[];
+  for(let bz=min;bz<max;bz+=8)for(let bx=min;bx<max;bx+=8){
+   box.min.set(bx,0,bz);box.max.set(bx+8,24,bz+8);
+   if(!frustum.intersectsBox(box))continue;
+   for(let z=bz;z<bz+8;z++)for(let x=bx;x<bx+8;x++){
+    const level=height(x,z),y=Math.max(SEA-.15,level),dx=eye.x>x+.5?1:-1,dz=eye.z>z+.5?1:-1;
+    const sideX=Math.max(SEA-.15,height(x+dx,z)),sideZ=Math.max(SEA-.15,height(x,z+dz));
+    box.min.set(x,Math.min(y,sideX,sideZ),z);box.max.set(x+1,y,z+1);
+    if(!frustum.intersectsBox(box))continue;
+    cells.push({x,z,level,y,sideX,sideZ,dx,dz,distance:(x+.5-eye.x)**2+(z+.5-eye.z)**2});
+   }
+  }
+  cells.sort((a,b)=>b.distance-a.distance);
+  const palette={grass:rgb(look.grassColour||'#7fb24a'),bed:rgb(look.waterColour||'#3fb6c8'),sand:rgb('#e2cc94'),stone:rgb('#8d8c92'),snow:rgb('#f3f6f8')};
+  const colours={};
+  const face=(p0,p1,p2,p3,colour)=>{
+   c.beginPath();c.moveTo(p0.x,p0.y);c.lineTo(p1.x,p1.y);c.lineTo(p2.x,p2.y);c.lineTo(p3.x,p3.y);c.closePath();
+   c.fillStyle=c.strokeStyle=colour;c.fill();c.stroke();
+  };
+  c.lineWidth=.65;
+  for(const {x,z,level,y,distance,dx,dz,sideX,sideZ} of cells){
+   const fog=Math.round(20*smooth(this.distance*.92,this.distance+65,Math.sqrt(distance)));
+   const shade=Math.floor(hash(x,level,z)*8),material=materialAt(level),key=material+(fog*8+shade);
+   if(!colours[key]){
+    const col=mixc(mul(palette[material],.86+.02*shade),[.8,.85,.86],fog*.04);
+    colours[key]=[css(col),css(mul(col,.69)),css(mul(col,.54))];
+   }
+   const ink=colours[key];
+   const a=this.project(x,y,z),b=this.project(x+1,y,z),d=this.project(x+1,y,z+1),e=this.project(x,y,z+1);
+   face(a,b,d,e,ink[0]);
+   if(sideX<y){
+    const edge=dx>0?x+1:x;
+    face(dx>0?b:a,dx>0?d:e,this.project(edge,sideX,z+1),this.project(edge,sideX,z),ink[1]);
+   }
+   if(sideZ<y){
+    const edge=dz>0?z+1:z;
+    face(dz>0?e:a,dz>0?d:b,this.project(x+1,sideZ,edge),this.project(x,sideZ,edge),ink[2]);
+   }
+  }
+ }
+
  drawFallback(c,world,look){
-  this.placeCamera();const sky=skyAt(world.day),{w,h}=this.size,g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,css(sky.zenith));g.addColorStop(1,css(sky.horizon));c.fillStyle=g;c.fillRect(0,0,w,h);
-  const cells=[];for(let z=0;z<SIZE;z++)for(let x=0;x<SIZE;x++){const top=world.surface(x+.5,z+.5),p=this.project(x+.5,top,z+.5);cells.push({x,z,top,depth:p.depth});}
-  cells.sort((a,b)=>b.depth-a.depth);const grass=rgb(look.grassColour||'#7fb24a'),water=rgb(look.waterColour||'#3fb6c8'),light=.55+.45*world.daylight;
-  for(const cell of cells){const h=world.height(cell.x,cell.z),m=materialAt(h),col=world.isWater(cell.x,cell.z)?water:m==='grass'?grass:m==='sand'?rgb('#e2cc94'):m==='snow'?rgb('#f3f6f8'):rgb('#8d8c92'),y=cell.top,pts=[[0,0],[1,0],[1,1],[0,1]].map(([dx,dz])=>this.project(cell.x+dx,y,cell.z+dz));
-   c.fillStyle=css(mul(col,light*(.85+.15*((cell.x+cell.z)%2))));c.beginPath();pts.forEach((p,i)=>i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y));c.closePath();c.fill();}
-  for(const a of world.animals){const p=this.project(a.x,a.y+.4,a.z);c.fillStyle=SPECIES_COLOUR[a.species];c.beginPath();c.arc(p.x,p.y,4+a.traits.size*3,0,TAU);c.fill();}
+  this.placeCamera();const sky=this.lastSky||skyAt(world.day),{w,h}=this.size,g=c.createLinearGradient(0,0,0,h);
+  // Reuse the landscape through clock changes, calls and direct touches.
+  const layer=this.fallbackLayer??=document.createElement('canvas');
+  const key=[w,h,this.view.yaw,this.view.pitch,this.view.zoom,look.grassColour,look.waterColour].join('|');
+  if(key!==this.fallbackKey||world!==this.fallbackWorld){
+   layer.width=Math.ceil(w);layer.height=Math.ceil(h);
+   this.paintFallbackGround(layer.getContext('2d'),world,look);this.fallbackKey=key;
+  }
+  c.save();c.drawImage(layer,0,0,w,h);
+  c.globalCompositeOperation='source-atop';c.fillStyle=`rgba(8,18,49,${.55*(1-(this.sunUp??world.daylight))})`;c.fillRect(0,0,w,h);
+  c.globalCompositeOperation='destination-over';g.addColorStop(0,css(sky.zenith));g.addColorStop(1,css(sky.horizon));c.fillStyle=g;c.fillRect(0,0,w,h);c.restore();
+  for(const a of world.animals){if(a.asleep&&(a.species==='bee'||a.species==='firefly'))continue;const p=this.project(a.x,a.y+.4,a.z);c.fillStyle=SPECIES_COLOUR[a.species];c.beginPath();c.arc(p.x,p.y,4+a.traits.size*3,0,TAU);c.fill();}
  }
  dispose(){for(const m of this.models.values())this.scene?.remove(m);this.models.clear();this.models3?.dispose();for(const x of this.owned)x.dispose?.();for(const m of[this.terrain,this.trees,this.water,this.grass,this.stems,this.heads])m?.geometry?.dispose();this.waterMaterial?.dispose();this.heightTex?.dispose();this.shoreTex?.dispose();this.renderer?.dispose();this.renderer?.forceContextLoss?.();this.el?.remove();}
 }

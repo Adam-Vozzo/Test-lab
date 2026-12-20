@@ -78,6 +78,22 @@ export function sampleCellRadiance(data,width,x,y,scale=1){
   return peak/255;
 }
 
+// A single dot usually touches four cells. Accumulate their exact covered
+// area directly, avoiding thousands of tiny canvas operations and a GPU
+// readback per frame. ASCII still uses its higher-resolution peak sampler.
+export function emitMatrixDot(grid,cols,rows,x,y,size,light){
+  const half=size*.5,left=x-half,right=x+half,top=y-half,bottom=y+half;
+  const x0=Math.max(0,Math.floor(left)),x1=Math.min(cols,Math.ceil(right));
+  const y0=Math.max(0,Math.floor(top)),y1=Math.min(rows,Math.ceil(bottom));
+  for(let j=y0;j<y1;j++){
+    const l=light*(Math.min(j+1,bottom)-Math.max(j,top));
+    for(let i=x0;i<x1;i++){
+      const k=j*cols+i;
+      grid[k]=Math.min(1,grid[k]+l*(Math.min(i+1,right)-Math.max(i,left)));
+    }
+  }
+}
+
 /** A bounded irregular path with mathematically exact projected endpoints. */
 export function filamentPoint(source,destination,strand,t,c,time=0){
   if(t<=0)return{x:source.x,y:source.y,z:0};
@@ -126,7 +142,7 @@ export function flowPacket(t,head,width=.095){
  * Both ends fade to zero before the circular seam, so wrapping a new emission
  * at the map never flashes a whole path or reverses its apparent direction. */
 export function directionalPacket(t,head){
-  const behind=Math.atan2(Math.sin((head-t)*TAU),Math.cos((head-t)*TAU))/TAU;
+  const behind=head-t-Math.round(head-t);
   const front=Math.exp(-.5*(behind/.021)**2);
   const tail=behind>0?smooth(0,.025,behind)*Math.exp(-behind/.105)*(1-smooth(.27,.42,behind)):0;
   return{head:front,tail,light:front*1.42+tail*.88};
@@ -281,7 +297,10 @@ export class SignalField {
   updateParticleLayer(now=performance.now()){
     if(this.disposed)return null;
     this.lastParticleDriverFrame=now;
-    this.advanceParticleFrame(now);
+    // The ring acknowledges this version in the same frame. Wait for the
+    // depth mask instead of painting every arc and particle twice.
+    this.awaitingRing=true;
+    try{this.advanceParticleFrame(now);}finally{this.awaitingRing=false;}
     return this.getParticleLayer();
   }
 
@@ -297,7 +316,7 @@ export class SignalField {
 
   releaseParticleDepth(){
     this.lastParticleDriverFrame=-Infinity;
-    if(this.presentedParticleVersion<0)return;
+    if(this.presentedParticleVersion<0&&this.lastParticleComposite?.version===this.particleVersion)return;
     this.presentedParticleVersion=-1;
     if(!this.disposed)this.compositeParticleLayer();
   }
@@ -311,7 +330,7 @@ export class SignalField {
       version:this.particleVersion,ring:{...ring},source:anchors.filter?{...anchors.filter}:null,core:anchors.core?{...anchors.core}:null,
       onPresented:this.onParticlePresented,onUnavailable:this.onParticleUnavailable,
     }:null;
-    this.compositeParticleLayer();
+    if(!this.awaitingRing||!this.particleLayer)this.compositeParticleLayer();
   }
 
   compositeParticleLayer(){
@@ -336,8 +355,6 @@ export class SignalField {
   render(dt = 1 / 32) {
     const c = this.ctx;
     if (!c || this.disposed) return;
-    c.clearRect(0, 0, this.width, this.height);
-    this.particleCtx.clearRect(0,0,this.width,this.height);
     const visual = this.getVisual() || {}, palette = this.getPalette() || {};
     const latest = this.getActivity() || {};
     const flowElapsed=Number.isFinite(dt)?Math.max(0,dt):0;
@@ -380,7 +397,17 @@ export class SignalField {
     this.lastLoudness={raw,smoothed:this.outputLevel,response:amount(visual,'matrixAudioResponse',.8,0,2),
       exposureOffset:this.exposureOffset,effectiveExposure:amount(visual,'matrixExposure',.6,-2,2)+this.exposureOffset};
     const energy=this.energy;
-    if (energy < .004) {this.lastFilamentStats={strands:0,cells:0,pathSamples:0,loudness:this.lastLoudness};this.publishParticleLayer(anchors);return;}
+    if (energy < .004) {
+      this.lastFilamentStats={strands:0,cells:0,pathSamples:0,loudness:this.lastLoudness};
+      // Reuse the acknowledged transparent texture until there is signal
+      // again. The first silent frame must still clear the previous tail.
+      const ring=this.particleLayer?.ring;
+      if(!this.connectionFrame&&ring&&this.presentedParticleVersion===this.particleVersion&&
+         ring.x===anchors.ring.x&&ring.y===anchors.ring.y&&ring.w===anchors.ring.w&&ring.h===anchors.ring.h)return;
+      this.particleCtx.clearRect(0,0,this.width,this.height);
+      this.publishParticleLayer(anchors);return;
+    }
+    this.particleCtx.clearRect(0,0,this.width,this.height);
     const scrub=visual.freeze?amount(visual,'phase',0,0,1)-this.frozenMotion.setting:0;
     const phase=visual.freeze?this.frozenMotion.motion+scrub*TAU:this.motionPhase;
     this.currentFlowPhase=visual.freeze?this.frozenMotion.flow+scrub:this.flowPhase;
@@ -442,9 +469,17 @@ export class SignalField {
     const sampleScale=shape==='ascii'?4:1,sampleCols=cols*sampleScale,sampleRows=rows*sampleScale;
     if(this.emissionCanvas.width!==sampleCols||this.emissionCanvas.height!==sampleRows){this.emissionCanvas.width=sampleCols;this.emissionCanvas.height=sampleRows;}
     const raster=this.emissionCtx;
-    raster.setTransform(1,0,0,1,0,0);raster.clearRect(0,0,sampleCols,sampleRows);
-    raster.globalCompositeOperation='lighter';raster.fillStyle='#fff';
-    raster.setTransform(sampleScale/pitch,0,0,sampleScale/pitch,0,0);
+    if(sampleScale===1){
+      if(this.dotGrid?.length!==cols*rows)this.dotGrid=new Float32Array(cols*rows);
+      else this.dotGrid.fill(0);
+    }else{
+      raster.setTransform(1,0,0,1,0,0);raster.clearRect(0,0,sampleCols,sampleRows);
+      raster.globalCompositeOperation='lighter';raster.fillStyle='#fff';
+      raster.setTransform(sampleScale/pitch,0,0,sampleScale/pitch,0,0);
+    }
+    const emit=sampleScale===1
+      ? (q,size,light)=>emitMatrixDot(this.dotGrid,cols,rows,q.x/pitch,q.y/pitch,size/pitch,light)
+      : (q,size,light)=>{raster.globalAlpha=light;raster.fillRect(q.x-size*.5,q.y-size*.5,size,size);};
     const sound=activity.sound||{},sky=a.sky,core=point(a.core,{x:this.width*.76,y:this.height*.45});
     const source=point(a.filter,{x:sky.x+sky.w*.5,y:sky.y+sky.h*.5});
     const cutoff=clamp(Math.log(Math.max(20,+activity.cutoff||2400)/20)/Math.log(1000),0,1);
@@ -482,8 +517,7 @@ export class SignalField {
         if(q.x<-.5*size||q.y<-.5*size||q.x>this.width+.5*size||q.y>this.height+.5*size||light<.001){skipped++;continue;}
         // Canvas area sampling distributes a moving emission over adjacent
         // fixed cells. Motion changes their luminance, never the lattice.
-        raster.globalAlpha=light;
-        raster.fillRect(q.x-size*.5,q.y-size*.5,size,size);
+        emit(q,size,light);
         cells++;visible++;
       }
       arrival+=flowPacket(1,head,.025);
@@ -498,17 +532,17 @@ export class SignalField {
     // Endpoints enter the same raster as every other sample, so the matrix
     // never breaks into free-floating squares at the crosshair or core.
     for(const [q,pulse]of [[source,emission],[core,arrival]]){
-      raster.globalAlpha=clamp(Math.sqrt(energy)*reactivity*(.12+pulse*.32),0,1);
-      raster.fillRect(q.x-dotSize*.5,q.y-dotSize*.5,dotSize,dotSize);
+      emit(q,dotSize,clamp(Math.sqrt(energy)*reactivity*(.12+pulse*.32),0,1));
     }
-    const input=raster.getImageData(0,0,sampleCols,sampleRows).data;
+    const input=sampleScale===1?null:raster.getImageData(0,0,sampleCols,sampleRows).data;
     const gap=amount(v,'matrixGap',.28,0,.8),valueSize=amount(v,'matrixValueSize',.35,0,1);
     if(shape==='ascii')this.ensureAsciiAtlas(pitch,gap,p.secondary);
     const glyphCounts=shape==='ascii'?Object.fromEntries([...ASCII_GLYPHS].map(g=>[g,0])):null;
     const luminance=new Float32Array(cols*rows);
     let litCells=0,valueSum=0,maxValue=0;
     for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
-      const index=y*cols+x,value=matrixValue(sampleCellRadiance(input,sampleCols,x,y,sampleScale),v,this.exposureOffset);
+      const index=y*cols+x,sample=input?sampleCellRadiance(input,sampleCols,x,y,sampleScale):this.dotGrid[index];
+      const value=matrixValue(sample,v,this.exposureOffset);
       luminance[index]=value;
       if(value<=0)continue;
       // ASCII density carries brightness; fixed-size characters remain
@@ -521,17 +555,20 @@ export class SignalField {
       litCells++;valueSum+=value;maxValue=Math.max(maxValue,value);
     }
     this.matrixFrame={luminance,cols,rows,pitch,origin:{x:0,y:0}};
-    const bloom=this.drawParticleBloom(v,p,shape);
+    // Give the connection paths priority without changing the meter,
+    // particle count, matrix transfer or a saved appearance setting.
+    const opacity=p.reference?(a.portrait?.48:.6):1;
+    const bloom=this.drawParticleBloom(v,p,shape,opacity);
     const c=this.particleCtx;c.save();c.globalCompositeOperation='lighter';
     for(let i=0;i<this.buckets.length;i++){
       const points=this.buckets[i];if(!points.length)continue;
       const light=(i+.5)/this.buckets.length;
       if(shape==='ascii'){
-        c.globalAlpha=1;
+        c.globalAlpha=opacity;
         for(let j=0;j<points.length;j+=4)this.drawAsciiGlyph(c,points[j],points[j+1],points[j+2],points[j+3]);
         continue;
       }
-      c.globalAlpha=.12+light*.88;c.fillStyle=tint(p.secondary,.6+light*.4,light>.8?(light-.8)*.65:0);
+      c.globalAlpha=opacity*(.12+light*.88);c.fillStyle=tint(p.secondary,.6+light*.4,light>.8?(light-.8)*.65:0);
       c.beginPath();
       for(let j=0;j<points.length;j+=4){
         const x=points[j],y=points[j+1],size=points[j+2];
@@ -571,7 +608,7 @@ export class SignalField {
     c.drawImage(atlas.canvas,index*atlas.tile,bloom?atlas.tile:0,atlas.tile,atlas.tile,x-size*.5,y-size*.5,size,size);
   }
 
-  drawParticleBloom(v,p,shape){
+  drawParticleBloom(v,p,shape,opacity=1){
     const strength=amount(v,'particleBloom',.4,0,2),radius=amount(v,'particleBloomRadius',5,1,24);
     const threshold=amount(v,'particleBloomThreshold',.45,0,1);
     const stats={strength,radius,threshold,cells:0,valueSum:0,method:this.bloomFilterSupported?'gaussian-filter':'gaussian-box'};
@@ -602,11 +639,12 @@ export class SignalField {
       for(let i=0;i<alpha.length;i++){const j=i*4;data[j]=Math.round((rgb>>16)*.95);data[j+1]=Math.round((rgb>>8&255)*.95);data[j+2]=Math.round((rgb&255)*.95);data[j+3]=alpha[i];}
       b.putImageData(frame,0,0);
     }
-    const c=this.particleCtx;c.save();c.globalCompositeOperation='lighter';c.globalAlpha=Math.min(1,strength);
+    const gain=strength*opacity;
+    const c=this.particleCtx;c.save();c.globalCompositeOperation='lighter';c.globalAlpha=Math.min(1,gain);
     // The filtered layer contains only thresholded blue matrix cells. Gold
     // and white connections are painted later, outside this processing pass.
     c.drawImage(this.bloomCanvas,0,0,w,h,0,0,w*2,h*2);
-    if(strength>1){c.globalAlpha=strength-1;c.drawImage(this.bloomCanvas,0,0,w,h,0,0,w*2,h*2);}c.restore();
+    if(gain>1){c.globalAlpha=gain-1;c.drawImage(this.bloomCanvas,0,0,w,h,0,0,w*2,h*2);}c.restore();
     return stats;
   }
 
@@ -647,9 +685,16 @@ export class SignalField {
         d = {x:dest.x-dx*.22,y:Math.max(9,dest.y-lift*.72)};
       }
       const color = sequence ? p.accent || '#ffe779' : p.fg || '#f1f6ff';
-      const opacity = strength * Math.sqrt(env);
+      const held=activity.time<voice.gateEnd;
+      const opacity = (p.reference?1-(1-strength)**(held?4:2):strength)*Math.sqrt(env);
       const age = Math.max(0,(Number(activity.time)||0)-(voice.started||0));
       const attack = Math.exp(-age*9);
+      if(p.reference&&held){
+        c.strokeStyle=p.bg||'#000';
+        c.globalAlpha=opacity*.86;
+        c.lineWidth=lineWidth*3.4;
+        c.beginPath();c.moveTo(source.x,source.y);c.bezierCurveTo(b.x,b.y,d.x,d.y,dest.x,dest.y);c.stroke();
+      }
       // A very small halo leaves the geometry sharply legible, as in the video.
       c.strokeStyle = color;
       c.globalAlpha = opacity*.15;

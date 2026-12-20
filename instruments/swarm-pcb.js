@@ -49,9 +49,17 @@ export function via(c,x,y,r=2.4){
 /** Surface-mount lamp between two solder pads; `level` 0 is dark, 1 fully lit. */
 export function lamp(c,x,y,level,enabled,size=1,emission=1){
  const w=7*size,h=4.4*size;
+ if(!enabled){
+  // Cut through the copper and leave the tilted blade of an open switch.
+  c.fillStyle='#09120f';c.fillRect(x-w*.7,y-h*.68,w*1.4,h*1.36);
+  c.strokeStyle=level>.6?'#ffbf8b':'#d59862';c.lineWidth=1.35*size;c.beginPath();
+  c.moveTo(x-w*.63,y);c.lineTo(x+w*.24,y-h);c.stroke();
+  for(const side of[-1,1])via(c,x+side*w*.64,y,2.15*size);
+  return;
+ }
  for(const side of[-1,1]){c.fillStyle='#b9bcc0';c.fillRect(x+side*w*.5-(side>0?0:1.8*size),y-h*.5,1.8*size,h);c.fillStyle='rgba(255,255,255,.55)';c.fillRect(x+side*w*.5-(side>0?0:1.8*size),y-h*.5,1.8*size,1);}
- if(enabled&&level>0){const halo=c.createRadialGradient(x,y,0,x,y,(10+level*16)*size);halo.addColorStop(0,`rgba(170,140,255,${(.35+level*.4)*emission})`);halo.addColorStop(1,'rgba(140,110,255,0)');c.fillStyle=halo;c.fillRect(x-30*size,y-30*size,60*size,60*size);}
- const lens=c.createLinearGradient(0,y-h*.5,0,y+h*.5);if(enabled){lens.addColorStop(0,level>.6?'#ffffff':'#e6dcff');lens.addColorStop(1,level>.6?'#b9a4ff':'#6f57d6');}else{lens.addColorStop(0,'#3b3550');lens.addColorStop(1,'#1c1830');}
+ if(level>0){const halo=c.createRadialGradient(x,y,0,x,y,(10+level*16)*size);halo.addColorStop(0,`rgba(${level>.6?'255,148,70':'170,140,255'},${(.35+level*.4)*emission})`);halo.addColorStop(1,'rgba(140,110,255,0)');c.fillStyle=halo;c.fillRect(x-30*size,y-30*size,60*size,60*size);}
+ const lens=c.createLinearGradient(0,y-h*.5,0,y+h*.5);lens.addColorStop(0,level>.6?'#ffffff':'#e6dcff');lens.addColorStop(1,level>.6?'#ff9957':'#6f57d6');
  c.fillStyle='rgba(0,0,0,.6)';c.fillRect(x-w*.5+.6,y-h*.5+1,w,h);c.fillStyle=lens;c.fillRect(x-w*.5,y-h*.5,w,h);c.fillStyle='rgba(255,255,255,.5)';c.fillRect(x-w*.5,y-h*.5,w,.9);
 }
 

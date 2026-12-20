@@ -6,13 +6,13 @@ const range=(key,label,min,max,step,section,description,unit='')=>({key,label,mi
 export const definition={
   id:'hand',name:'Etching / Machine',batch:3,
   theme:{bg:'#080b18',fg:'#e2e6ff',accent:'#ba9bea',muted:'#939bb7'},
-  defaultSound:{waveform:'triangle',attack:.025,decay:.3,sustain:.48,release:1.05,cutoff:4400,resonance:1.4,ratio:2,index:.7,detune:3},
+  defaultSound:{waveform:'triangle',attack:.006,decay:.11,sustain:.25,release:.11,cutoff:3600,resonance:1.3,ratio:3,index:1.45,detune:3,echo:.012,glide:.012},
   defaultAppearance:{paper:'#eeeadf',ink:'#514451',electric:'#7196ff',blocks:'#c4a1f0',stipple:1.15,handRelief:.75,tracePersistence:.5,traceGlow:.65,signalScale:8,blockDepth:1,asciiDensity:.7,gridWeight:.7,panelRotation:.12,ringScale:1,ringBreath:.16,ringDrift:.08,formMotion:.55,keyRefresh:4},
   soundControls:[
     {key:'waveform',label:'Carrier waveform',kind:'select',options:[['triangle','Triangle'],['sine','Sine'],['sawtooth','Saw'],['square','Square']],section:'Voice',description:'Oscillator played by either keyboard.'},
     range('cutoff','Low-pass cutoff',120,14000,20,'Voice','Brightness of held keys and the central form.','Hz'),
     range('ratio','Modulator ratio',.25,8,.25,'Voice','Modulator frequency relative to each played note.','×'),
-    range('index','Modulation index',0,8,.05,'Voice','Harmonic intensity; drag either upper form to shape it.'),
+    range('index','Modulation index',0,8,.05,'Voice','Drag the digital form to shape the harmonics. Accents bite more deeply.'),
     range('attack','Attack',.005,2,.005,'Envelope','Time for each key to reach its peak.','s'),
     range('decay','Decay',.03,2,.01,'Envelope','Time from the peak to the held level.','s'),
     range('sustain','Sustain',.05,1,.01,'Envelope','Amplitude while a key remains held.'),
@@ -41,17 +41,23 @@ export const definition={
 };
 
 const seed=i=>{const n=Math.sin(i*127.1+311.7)*43758.5453;return n-Math.floor(n);};
-const basePattern=[0,2,4,6,4,3,1,4,0,3,5,7,5,4,2,1];
+// Two low stamps, an upper answer, then an off-beat pickup into the repeat.
+// Keep a pitch under every rest so an impression never overwrites the melody.
+const basePattern=[0,2,4,2, 4,0,6,4, 0,2,4,7, 5,2,1,4];
+const openingCuts=[2,0,1,2, 0,1,2,0, 1,0,2,1, 0,2,0,1];
+const cutNames=['REST','NOTE','ACCENT'];
+const nextCut=cut=>(cut+2)%3;
+const stepAt=x=>Math.floor(clamp((x-.045)/.91,0,.999)*16);
 const hz=midi=>440*Math.pow(2,(midi-69)/12);
 const formatHz=v=>v>=1000?(v/1000).toFixed(2)+'k':String(Math.round(v));
 
 export function mount(host,api){
-  const surface=createSurface(host,{label:'Etching and Machine. Play the chromatic keyboards or three-dimensional ring. Orbit empty ring space. Drag the outer drafting circle to adjust detune. Drag sequence prisms vertically to edit pitch. The digital circular dial controls cutoff and the four bars control attack, decay, sustain and release.'});
-  const {canvas,ctx:c}=surface, contacts=new Map(), keyIds=new Set(),anchors=new Map(),navigation=new Map();canvas.style.zIndex='2';
+  const surface=createSurface(host,{label:'Etching and Machine. Tap a prism to cycle accent, note and rest. Sweep across to paint, drag vertically for pitch. Left and right select a step, up and down tune it. Enter cycles the mark. Play the keyboards or bead ring. Orbit empty ring space. Drag the outer circle for detune, the digital dial for cutoff and the four bars for the envelope.'});
+  const {canvas,ctx:c}=surface, contacts=new Map(),anchors=new Map(),navigation=new Map();canvas.style.zIndex='2';
   const reliefPoints=Array.from({length:20000},(_,i)=>{const z=1-2*(i+.5)/20000,r=Math.sqrt(1-z*z),a=i*2.3999632297;return{x:Math.cos(a)*r,y:Math.sin(a)*r,z,a,grain:seed(i+729)};});
   const reliefCanvas=document.createElement('canvas'),reliefContext=reliefCanvas.getContext('2d',{alpha:true});let reliefKey='';
   const cloudBuckets=Array.from({length:6},()=>[]);for(let i=0;i<5200;i++){const p=reliefPoints[Math.floor(i/5200*20000)];cloudBuckets[Math.min(5,Math.floor((p.z+1)*3))].push({...p,index:i});}
-  let pattern=basePattern.slice(), events=[], elapsed=0, frameCounter=0,gestureSerial=0;
+  let pattern=basePattern.slice(),accents=openingCuts.slice(),cursor=-1,events=[],frameCounter=0,gestureSerial=0;
   let traceHistory=[],keyWave=[],keyWaveTime=-1,formPose={yaw:0,tilt:0,pullX:0,pullY:0,grip:0},ringPhase=0, levels=new Float32Array(13), lastNote=api.quantize(0), shape={x:.5,y:.46},cameraState={yaw:.1,pitch:.65,zoom:1},ringTime=0,pinch=null;const raycaster=new THREE.Raycaster(),ndc=new THREE.Vector2(),dummy=new THREE.Object3D(),temporary=new THREE.Vector3();let ring=null;
   function layout(){const q=splitLayout(surface.width,surface.height,api.state.appearance,{pad:0,gap:12,stackPortrait:true,portraitRatio:.83});return [q.left,q.right];}
   function keyBase(){let n=api.state.root??api.quantize(0);while([1,3,6,8,10].includes((n%12+12)%12))n--;return n;}
@@ -97,9 +103,98 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
   function ringPick(p){const r=ringRect();if(p.x<r.x||p.x>r.x+r.w||p.y<r.y||p.y>r.y+r.h)return null;if(ring){ndc.set((p.x-r.x)/r.w*2-1,1-(p.y-r.y)/r.h*2);raycaster.setFromCamera(ndc,ring.camera);const hit=raycaster.intersectObject(ring.beads)[0];if(hit){return{u:Math.floor(hit.instanceId/10)/72,v:(hit.instanceId%10)/10};}return null;}
     const dx=(p.x-r.x-r.w/2)/(Math.min(r.w,r.h)*.3),dy=(p.y-r.y-r.h/2)/(Math.min(r.w,r.h)*.26),rr=Math.hypot(dx,dy);return rr>.65&&rr<1.25?{u:(Math.atan2(dy,dx)/TAU+1)%1,v:.25}:null;
   }
-  function ringProjection(anchor){const r=ringRect();if(ring){const p=beadPoint(anchor.u,anchor.v);p.applyMatrix4(ring.group.matrixWorld).project(ring.camera);return{x:r.x+(p.x*.5+.5)*r.w,y:r.y+(.5-p.y*.5)*r.h};}return{x:r.x+r.w/2,y:r.y+r.h/2};}
+  function printedBead(r,u,radius=1){
+    const size=Math.min(r.w,r.h)*radius;
+    return {x:r.x+r.w/2+size*.3*Math.cos(u*TAU),y:r.y+r.h/2+size*.26*Math.sin(u*TAU)};
+  }
+  function ringProjection(anchor){const r=ringRect();if(ring){const p=beadPoint(anchor.u,anchor.v);p.applyMatrix4(ring.group.matrixWorld).project(ring.camera);return{x:r.x+(p.x*.5+.5)*r.w,y:r.y+(.5-p.y*.5)*r.h};}return printedBead(r,anchor.u);}
+  function drawPrintedRing(v,snap){
+    const r=ringRect(),size=Math.min(r.w,r.h);
+    c.save();
+    for(let row=-2;row<=2;row++){
+      c.fillStyle=rgba(v.ink,[.4,.68,.9,.65,.35][row+2]);
+      for(let i=0;i<72;i++){
+        const {x,y}=printedBead(r,i/72,1+row*.107);
+        c.beginPath();c.arc(x,y,size*(i%9===0?.011:.006),0,TAU);c.fill();
+      }
+    }
+    for(const voice of snap.voices||[]){
+      const a=anchors.get(voice.id);if(a?.u===undefined)continue;
+      const {x,y}=ringProjection(a);
+      c.fillStyle=v.paper;c.strokeStyle=v.ink;c.lineWidth=1.8;
+      c.beginPath();c.arc(x,y,3+5*Math.sqrt(clamp(voice.level*5)),0,TAU);c.fill();c.stroke();
+    }
+    c.restore();
+  }
   function region(p){const panes=layout();for(let side=0;side<2;side++){const r=panes[side];if(p.x>=r.x&&p.x<=r.x+r.w&&p.y>=r.y&&p.y<=r.y+r.h)return {side,r,x:(p.x-r.x)/r.w,y:(p.y-r.y)/r.h};}return null;}
-  function record(midi,when=api.audio.snapshot().time||0,source=null){events.unshift({midi,when,source});events=events.slice(0,32);if(when<=(api.audio.snapshot().time||0))lastNote=midi;}
+  function record(midi,when,source=null){
+    const now=api.audio.now??api.audio.snapshot().time??0;
+    events.unshift({midi,when:when??now,source});events.length=Math.min(events.length,32);
+    if(when===undefined||when<=now)lastNote=midi;
+  }
+  // A pending cut is audible and visible on both plates, but is not saved
+  // until lift. Turning the drag upright or losing capture leaves no cut.
+  function cutAt(step){
+    let cut=accents[step];
+    for(const p of contacts.values()){
+      if(p.role==='step'&&p.mode!=='pitch'&&step>=p.lo&&step<=p.hi)cut=p.cut;
+    }
+    return cut;
+  }
+  function impression(cut,pan,live=false){
+    const s=api.state.sound,hard=cut===2;
+    return {...s,pan,gain:(hard?.66:.39)*(live?.71:1),
+      attack:Math.max(.002,s.attack*(hard?.45:1)),
+      cutoff:Math.min(16000,s.cutoff*(hard?1.85:.74)),
+      index:s.index*(hard?1.95:.68),release:s.release*(hard?1:.64)};
+  }
+  // The leading edge of a hard cut is a short, inharmonic scrape. Keep it
+  // at the written pitch and on the same clock as the body of the note.
+  function bite(id,midi,options,when){
+    api.audio.pulse(id+'-edge',midi,{...options,waveform:'sawtooth',ratio:8.25,index:options.index*4.5,
+      gain:options.gain*.51,attack:.002,decay:.019,sustain:0,release:.015},when,.022);
+  }
+  function announce(step,cut){
+    api.setStatus(`Step ${step+1} · ${api.noteName(api.quantize(pattern[step]))} · ${cutNames[cut]}`);
+  }
+  function engrave(contact,p,r,first){
+    let {step,cut}=contact;
+    // Pens often report their peak pressure just after landing. Let a firm
+    // press deepen the first impression before the drag chooses a direction.
+    if(!first&&!contact.mode&&p.event.pointerType==='pen'&&p.pressure>.65&&cut!==2&&
+      Math.hypot(p.x-contact.startX,p.y-contact.startY)<5){
+      cut=contact.cut=2;
+    }else if(!first){
+      const dx=p.x-contact.startX,dy=p.y-contact.startY;
+      if(!contact.mode){
+        if(Math.max(Math.abs(dx),Math.abs(dy))<5)return;
+        contact.mode=Math.abs(dy)>Math.abs(dx)?'pitch':'paint';
+      }
+      if(contact.mode==='pitch'){
+        const degree=Math.round(clamp(contact.startDegree-dy/(r.h*.12)*7,0,7));
+        if(contact.degree===degree)return;
+        pattern[step]=contact.degree=degree;
+        cut=cutAt(step);
+      }else{
+        step=stepAt((p.x-r.x)/r.w);
+        if(step===contact.step)return;
+        // Fill skipped columns on a fast swipe without bursting a chord.
+        contact.lo=Math.min(contact.lo,step);
+        contact.hi=Math.max(contact.hi,step);
+        contact.step=step;
+      }
+    }
+    announce(step,cut);
+    if(!cut&&contact.mode!=='pitch')return;
+    const midi=api.quantize(pattern[step]),options=impression(cut||1,contact.side?.13:-.13,true);
+    if(contact.mode==='pitch'&&contact.midi!==undefined)api.noteUpdate(contact.id,midi,options);
+    else{
+      api.noteOn(contact.id,midi,options);
+      if(cut===2&&!api.state.arp)bite(contact.id,midi,options,api.audio.now);
+    }
+    contact.midi=midi;
+    record(midi,undefined,{step});
+  }
   function play(contact,p,first=false){
     const r=layout()[contact.side],x=clamp((p.x-r.x)/r.w),y=clamp((p.y-r.y)/r.h);let midi;
     if(contact.role==='orbit')return;
@@ -115,22 +210,60 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
       const d=dialRect(),a=Math.atan2(p.y-d.cy,p.x-d.cx);if(first)contact.fraction=(a+Math.PI/2+TAU)%TAU/TAU;else{let delta=a-contact.lastAngle;if(delta>Math.PI)delta-=TAU;if(delta< -Math.PI)delta+=TAU;contact.fraction=clamp(contact.fraction+delta/TAU);}contact.lastAngle=a;soundPatch({cutoff:120*Math.pow(14000/120,contact.fraction)});return;
     }
     if(contact.role==='key'){const k=keyAt(p,r);if(!k)return;midi=k.midi;}
-    else if(contact.role==='step'){if(!first)pattern[contact.step]=Math.round(clamp(contact.startDegree+(contact.startY-p.y)/(r.h*.12)*7,0,7));midi=api.quantize(pattern[contact.step]);api.save();}
+    else if(contact.role==='step')return engrave(contact,p,r,first);
     else if(contact.role==='ring'){const hit=first?contact:ringPick(p);if(!hit)return;contact.u=hit.u;contact.v=hit.v;midi=api.quantize(Math.min(7,Math.floor(contact.u*8)));anchors.set(contact.id,{u:contact.u,v:contact.v});}
     else{shape={x,y};midi=api.quantize(Math.floor(clamp(x/.7,0,.999)*8));soundPatch({index:clamp((.5-y)*16,0,7.5),ratio:clamp(.5+x*7,.25,8)});}
-    contact.x=x;contact.y=y;contact.pointerX=p.x;contact.pointerY=p.y;const options={...api.state.sound,gain:.16,pan:contact.side?.18:-.18};if(first){api.noteOn(contact.id,midi,options);record(midi,undefined,contact.role==='ring'?{u:contact.u,v:contact.v}:contact.role==='step'?{step:contact.step}:null);}else{api.noteUpdate(contact.id,midi,options);if(contact.midi!==midi)record(midi,undefined,contact.role==='ring'?{u:contact.u,v:contact.v}:contact.role==='step'?{step:contact.step}:null);}contact.midi=midi;lastNote=midi;api.setStatus(`${api.noteName(midi)}  ·  ${hz(midi).toFixed(2)} Hz`);
+    contact.x=x;contact.y=y;contact.pointerX=p.x;contact.pointerY=p.y;
+    const options={...api.state.sound,gain:.34,pan:contact.side?.18:-.18};
+    if(first)api.noteOn(contact.id,midi,options);
+    else api.noteUpdate(contact.id,midi,options);
+    if(contact.midi!==midi)record(midi,undefined,contact.role==='ring'?{u:contact.u,v:contact.v}:null);
+    contact.midi=midi;lastNote=midi;api.setStatus(`${api.noteName(midi)}  ·  ${hz(midi).toFixed(2)} Hz`);
   }
   const off=bindPointers(canvas,{
     down(p){
       const q=region(p);if(!q)return false;const r=q.r,key=keyAt(p,r),knobHit=q.side===0?knobs().find(k=>Math.hypot(p.x-k.cx,p.y-k.cy)<=Math.max(24,k.rad+3)):null,bar=q.side===1?envelopeBars().find(b=>p.x>=b.x-3&&p.x<=b.x+b.w+3&&p.y>=b.y-3&&p.y<=b.y+b.h+3):null,hit=q.side===0?ringPick(p):null,d=dialRect(),distance=Math.hypot(p.x-d.cx,(p.y-d.cy)/.88);
-      let role,knob;if(key)role='key';else if(q.y>.565&&q.y<.71)role='step';else if(bar)role='envelope';else if(q.side===1&&distance>d.rad*.82&&distance<d.rad*1.19)role='dial';else if(knobHit){role='knob';knob=knobHit.key;}else if(hit)role='ring';else if(q.side===0&&outerHit(p))role='spread';else if(q.side===0&&q.y<.51&&q.x>.17)role='orbit';else if(q.side===1&&distance<d.rad*.8)role='shape';else return false;
-      const step=Math.min(15,Math.floor(clamp((q.x-.045)/.91,0,.999)*16)),contact={id:'hand-'+p.id+'-'+(++gestureSerial),side:q.side,role,key:bar?.key||knob,startY:p.y,startValue:api.state.sound[role==='spread'?'detune':knob],step,startDegree:pattern[step],...hit};contacts.set(p.id,contact);
+      let role,knob;if(key)role='key';else if(q.y>.57&&q.y<.735&&q.x>=.03&&q.x<=.97)role='step';else if(bar)role='envelope';else if(q.side===1&&distance>d.rad*.82&&distance<d.rad*1.19)role='dial';else if(knobHit){role='knob';knob=knobHit.key;}else if(hit)role='ring';else if(q.side===0&&outerHit(p))role='spread';else if(q.side===0&&q.y<.51&&q.x>.17)role='orbit';else if(q.side===1&&distance<d.rad*.8)role='shape';else return false;
+      const contact={id:'hand-'+p.id+'-'+(++gestureSerial),side:q.side,role,key:bar?.key||knob,startY:p.y,startValue:api.state.sound[role==='spread'?'detune':knob],...hit};
+      if(role==='step'){
+        const step=stepAt(q.x),cut=p.event.pointerType==='pen'&&p.pressure>.65?2:nextCut(cutAt(step));
+        Object.assign(contact,{step,cut,startDegree:pattern[step],startX:p.x,lo:step,hi:step});
+      }
+      cursor=-1;
+      contacts.set(p.id,contact);
       if(role==='orbit'){navigation.set(p.id,{x:p.x,y:p.y});if(navigation.size>=2){const [a,b]=[...navigation.values()];pinch={distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),zoom:cameraState.zoom};}}else play(contact,p,true);
     },
     move(p){const contact=contacts.get(p.id);if(!contact)return;if(contact.role==='orbit'){const before=navigation.get(p.id);navigation.set(p.id,{x:p.x,y:p.y});if(navigation.size>=2&&pinch){const [a,b]=[...navigation.values()];cameraState.zoom=clamp(pinch.zoom*Math.hypot(a.x-b.x,a.y-b.y)/pinch.distance,.6,1.4);}else if(before){cameraState.yaw+=(p.x-before.x)*.009;cameraState.pitch+=(p.y-before.y)*.009;}return;}if(contact.role==='ring'){if(navigation.size){contact.pointerX=p.x;contact.pointerY=p.y;return;}if(Math.hypot(p.x-contact.pointerX,p.y-contact.pointerY)<.75)return;}play(contact,p);},
     up(p){endContact(p);},cancel(p){endContact(p,true);}
   });
-  function endContact(p,cancelled=false){const contact=contacts.get(p.id);if(contact?.midi!==undefined)(cancelled?(api.noteCancel||api.noteOff):api.noteOff)(contact.id);if(cancelled&&contact)anchors.delete(contact.id);contacts.delete(p.id);navigation.delete(p.id);if(navigation.size<2)pinch=null;api.save();}
+  function endContact(p,cancelled=false){
+    const contact=contacts.get(p.id);
+    if(!contact)return;
+    if(contact.role==='step'){
+      if(contact.mode==='pitch'){
+        if(cancelled&&pattern[contact.step]===contact.degree)pattern[contact.step]=contact.startDegree;
+      }else if(!cancelled)accents.fill(contact.cut,contact.lo,contact.hi+1);
+    }
+    if(contact.midi!==undefined)(cancelled?(api.noteCancel||api.noteOff):api.noteOff)(contact.id);
+    if(cancelled)anchors.delete(contact.id);
+    contacts.delete(p.id);navigation.delete(p.id);if(navigation.size<2)pinch=null;
+    api.save();
+  }
+  function editStep(e){
+    if(e.ctrlKey||e.altKey||e.metaKey||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Enter','0','1','2'].includes(e.key))return;
+    e.preventDefault();
+    if(cursor<0)cursor=0;
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight')cursor=(cursor+(e.key==='ArrowLeft'?15:1))%16;
+    else{
+      if(e.key==='ArrowUp'||e.key==='ArrowDown')pattern[cursor]=clamp(pattern[cursor]+(e.key==='ArrowUp'?1:-1),0,7);
+      else if(!e.repeat)accents[cursor]=e.key==='Enter'?nextCut(accents[cursor]):Number(e.key);
+      api.save();
+    }
+    announce(cursor,accents[cursor]);
+  }
+  const clearCursor=()=>{cursor=-1;};
+  canvas.addEventListener('keydown',editStep);
+  canvas.addEventListener('blur',clearCursor);
   const wheel=e=>{const rect=canvas.getBoundingClientRect(),p={x:e.clientX-rect.left,y:e.clientY-rect.top},r=ringRect();if(p.x<r.x||p.x>r.x+r.w||p.y<r.y||p.y>r.y+r.h||ringPick(p))return;e.preventDefault();cameraState.zoom=clamp(cameraState.zoom*Math.exp(-e.deltaY*.001),.6,1.4);api.save();};canvas.addEventListener('wheel',wheel,{passive:false});
   function drawPrintedRelief(c,r,v){
     const ink=v.ink,pad=r.w*.045,cx=r.w*.59,cy=r.h*.275,rad=Math.min(r.w*.29,r.h*.25),weight=v.gridWeight,energy=0,t=0;
@@ -177,7 +310,7 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
     }
     c.drawImage(plate,r.x,r.y,r.w,r.h);
   }
-  function drawHand(r,v,t,energy){
+  function drawHand(r,v,snap){
     c.save();c.beginPath();c.rect(r.x,r.y,r.w,r.h);c.clip();drawPlate(r,v);
     const ink=v.ink, pad=r.w*.045, cx=r.x+r.w*.59,cy=r.y+r.h*.275,rad=Math.min(r.w*.29,r.h*.25),weight=v.gridWeight;
     c.fillStyle=rgba(ink,.045);for(let i=0;i<650;i++)c.fillRect(r.x+seed(i)*r.w,r.y+seed(i+991)*r.h,1,1);
@@ -199,25 +332,74 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
     const outer=draftOuter(),spreadAngle=sound.detune/40*Math.PI,spreadX=outer.cx+Math.cos(spreadAngle)*outer.rad,spreadY=outer.cy+Math.sin(spreadAngle)*outer.rad*.84;
     c.strokeStyle=rgba(ink,.5);c.lineWidth=1;c.beginPath();c.arc(spreadX,spreadY,4,0,TAU);c.stroke();for(let i=0;i<48;i++){const a=i/48*TAU;line(c,[[outer.cx+Math.cos(a)*outer.rad*1.05,outer.cy+Math.sin(a)*outer.rad*.84*1.05],[outer.cx+Math.cos(a)*outer.rad*1.08,outer.cy+Math.sin(a)*outer.rad*.84*1.08]],rgba(ink,i%4===0?.45:.18),.6);}
     label(c,'DETUNE '+sound.detune.toFixed(1)+' ct',r.x+pad,outer.cy-outer.rad*.5,rgba(ink,.7),8);
-    drawPrisms(r,false,v);drawKeyboard(r,false,v,t);c.restore();
+    drawPrisms(r,false,v,snap);drawKeyboard(r,false,v,snap);c.restore();
   }
-  function drawPrisms(r,machine,v){
-    const pad=r.w*.045,kw=r.w*.91/16,base=r.y+r.h*.7,snap=api.audio.snapshot(),min=api.quantize(0),span=Math.max(1,api.quantize(7)-min),step=(snap.step||0)%16;
+  function drawCut(x,y,w,h,machine,v,force){
+    // A burin leaves a dark diagonal trough and a thin raised lip. Invert
+    // that edge on the digital face so the same cuts emit light.
+    const spacing=clamp(w*.29,4,7),lift=w*.66;
+    c.save();c.beginPath();c.rect(x,y,w,h);c.clip();
+    c.fillStyle=machine?'#423566':rgba(v.ink,.21+force*.28);
+    c.fillRect(x,y,w,h);
+    for(const lip of [false,true]){
+      c.beginPath();
+      for(let dy=lip?spacing*.16:0;dy<h+lift;dy+=spacing){c.moveTo(x,y+dy);c.lineTo(x+w,y+dy-lift);}
+      c.lineWidth=spacing*(lip?(machine?.29+force*.14:.12):.55);
+      c.strokeStyle=lip?(machine?'#d6ff99':v.paper):(machine?'#181631':v.ink);
+      c.stroke();
+    }
+    c.restore();
+  }
+  function drawPrisms(r,machine,v,snap){
+    const pad=r.w*.045,kw=r.w*.91/16,base=r.y+r.h*.694,min=api.quantize(0),span=Math.max(1,api.quantize(7)-min);
+    const ink=machine?'#c7d7ff':v.ink,mark=machine?'#d6ff99':v.ink;
+    const top=r.y+r.h*.59,time=snap.time||0;
+    const editing=[...contacts.values()].filter(p=>p.role==='step'),selected=editing.at(-1)?.step??cursor;
+    const compact=r.w<340;
+    const action=selected>=0?`${String(selected+1).padStart(2,'0')}  ${api.noteName(api.quantize(pattern[selected]))}  /  ${cutNames[cutAt(selected)]}`
+      :compact?'TAP TO CUT':'TAP   ACCENT › NOTE › REST';
+    const hint=compact?'↔ CUT  ↕ PITCH':'↔ PAINT    ↕ PITCH';
+    const font=clamp(Math.min(r.h*.025,r.w/30),8,11),captionY=r.y+r.h*.57;
+    label(c,action,r.x+pad,captionY,selected>=0?mark:ink,font);
+    if(r.w>200)label(c,hint,r.x+r.w-pad,captionY,ink,font,'right');
+    for(let i=0;i<=16;i+=4){
+      const x=r.x+pad+kw*i;
+      line(c,[[x,top],[x,base]],rgba(ink,.2),.75);
+      line(c,[[x-2,top],[x+2,top]],rgba(ink,.6),1);
+    }
     for(let i=0;i<16;i++){
-      const midi=api.quantize(pattern[i]),height=r.h*(.018+(midi-min)/span*.09),xx=r.x+pad+i*kw+kw*.15,ww=kw*.57,depth=Math.min(8,kw*.24)*v.blockDepth,yy=base-height,active=api.state.playing&&i===step;
-      if(machine){const face=c.createLinearGradient(xx,yy,xx+ww,base);face.addColorStop(0,'#ead7ff');face.addColorStop(.4,v.blocks);face.addColorStop(1,active?'#d9fac2':'#9676c0');c.fillStyle=face;c.fillRect(xx,yy,ww,height);c.fillStyle='#f3e6ff';c.beginPath();c.moveTo(xx,yy);c.lineTo(xx+depth,yy-depth);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww,yy);c.closePath();c.fill();c.fillStyle=rgba(v.blocks,.6);c.beginPath();c.moveTo(xx+ww,yy);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww,base);c.closePath();c.fill();for(let sy=yy+2;sy<base;sy+=2.5)line(c,[[xx,sy],[xx+ww,sy]],rgba('#f4e7ff',.45),.5);}
+      const cut=cutAt(i),midi=api.quantize(pattern[i]),height=r.h*(.032+(midi-min)/span*.056);
+      const x=r.x+pad+i*kw,ww=kw*.59,depth=Math.min(8,kw*.22,r.h*.013)*v.blockDepth,xx=x+(kw-depth-ww)/2,yy=base-height;
+      const touched=editing.some(p=>p.step===i)||cursor===i,active=touched||(api.state.playing&&i===snap.step);
+      const last=events.find(e=>e.source?.step===i&&e.when<=time);
+      const force=touched?1:!last||api.reducedMotion?0:clamp(1-(time-last.when)/.21)**2;
+      if(active||force){
+        c.fillStyle=rgba(mark,(active?.12:0)+force*.13);
+        c.fillRect(x+1,top,kw-2,base-top+3);
+        c.fillStyle=mark;c.fillRect(x+1,top,kw-2,touched?3:1.6);
+      }
+      if(!cut){
+        c.save();c.setLineDash([2,2]);c.lineWidth=v.gridWeight;c.strokeStyle=rgba(ink,.62);c.strokeRect(xx,yy,ww,height);c.restore();
+        line(c,[[xx+ww*.22,base-height/2],[xx+ww*.78,base-height/2]],rgba(ink,.9),1.5);
+      }
+      else if(machine){const face=c.createLinearGradient(xx,yy,xx+ww,base);face.addColorStop(0,'#ead7ff');face.addColorStop(.4,v.blocks);face.addColorStop(1,active?'#d9fac2':'#9676c0');c.fillStyle=face;c.fillRect(xx,yy,ww,height);c.fillStyle='#f3e6ff';c.beginPath();c.moveTo(xx,yy);c.lineTo(xx+depth,yy-depth);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww,yy);c.closePath();c.fill();c.fillStyle=rgba(v.blocks,.6);c.beginPath();c.moveTo(xx+ww,yy);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww,base);c.closePath();c.fill();for(let sy=yy+2;sy<base;sy+=2.5)line(c,[[xx,sy],[xx+ww,sy]],rgba('#f4e7ff',.45),.5);}
       else{
         // Engraved solid: paper-white lit face, cross-hatched shaded side, hatched cast shadow.
         c.fillStyle=rgba('#fffdf6',.7);c.fillRect(xx,yy,ww,height);c.save();c.beginPath();c.moveTo(xx+ww,yy);c.lineTo(xx+ww+depth,yy-depth);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww,base);c.closePath();c.clip();c.strokeStyle=rgba(v.ink,.6);c.lineWidth=.55;for(let h=yy-depth-height;h<base+depth;h+=2.2){c.beginPath();c.moveTo(xx+ww,h+depth);c.lineTo(xx+ww+depth,h);c.stroke();c.beginPath();c.moveTo(xx+ww,h);c.lineTo(xx+ww+depth,h+depth*.6);c.stroke();}c.restore();
         c.save();c.beginPath();c.moveTo(xx+ww,base);c.lineTo(xx+ww+depth,base-depth);c.lineTo(xx+ww+depth+height*.5,base-depth+3);c.lineTo(xx+ww+height*.5,base+3);c.closePath();c.clip();c.strokeStyle=rgba(v.ink,.32);c.lineWidth=.5;for(let h=-20;h<60;h+=2.6){c.beginPath();c.moveTo(xx+ww+h,base+4);c.lineTo(xx+ww+h+12,base-depth-2);c.stroke();}c.restore();
         for(let h=yy+height*.55;h<base;h+=2.4){c.strokeStyle=rgba(v.ink,.1+.22*(h-yy)/height);c.lineWidth=.5;c.beginPath();c.moveTo(xx+1,h);c.lineTo(xx+ww-1,h);c.stroke();}
         c.strokeStyle=rgba(v.ink,active?.9:.54);c.lineWidth=v.gridWeight;c.strokeRect(xx,yy,ww,height);line(c,[[xx,yy],[xx+depth,yy-depth],[xx+ww+depth,yy-depth],[xx+ww,yy]],rgba(v.ink,.58),v.gridWeight);line(c,[[xx+ww,base],[xx+ww+depth,base-depth],[xx+ww+depth,yy-depth]],rgba(v.ink,.58),v.gridWeight);if(active){c.fillStyle=rgba(v.ink,.12);c.fillRect(xx,yy,ww,height);}}
-      if(active){c.fillStyle=machine?'#c9f0a0':v.ink;c.fillRect(xx,base+3,ww,2);}if(kw>25||i%2===0)label(c,api.noteName(midi),xx+ww/2,base+10,machine?'#c3d1ee':rgba(v.ink,.65),Math.max(6,Math.min(8,kw*.25)),'center');
+      if(cut===2)drawCut(xx,yy,ww,height,machine,v,force);
+      if(active||force){
+        c.fillStyle=rgba(mark,active?1:force);
+        c.fillRect(xx,base+1,ww,1+force*2);
+        if(cut)line(c,[[xx,yy],[xx+ww,yy],[xx+ww+depth,yy-depth]],rgba(mark,active?1:force),1+force*2);
+      }
+      if(kw>=17||i%2===0)label(c,api.noteName(midi),x+kw/2,base+r.h*.022,active?mark:rgba(ink,cut?.92:.63),clamp(kw*.38,6,10),'center');
     }
-    label(c,'SEQ 16  /  PITCH ↑',r.x+pad,r.y+r.h*.575,machine?rgba(v.electric,.72):rgba(v.ink,.65),7);
   }
-  function drawKeyboard(r,machine,v,t){
-    const snap=api.audio.snapshot(),wave=keyWave,keys=keyboard(r),chars='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#';let peak=.008;for(let k=0;k<wave.length;k++)peak=Math.max(peak,Math.abs(wave[k]));
+  function drawKeyboard(r,machine,v,snap){
+    const wave=keyWave,keys=keyboard(r),chars='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#';let peak=.008;for(let k=0;k<wave.length;k++)peak=Math.max(peak,Math.abs(wave[k]));
     for(const k of keys){
       const voices=(snap.voices||[]).filter(voice=>Math.round(voice.midi)===k.midi),level=Math.sqrt(clamp(Math.max(0,...voices.map(voice=>voice.level||0))*4)),gated=voices.some(voice=>voice.gate),ink=machine?v.electric:v.ink;
       c.fillStyle=machine?(k.black?rgba('#213744',.35+level*.35):rgba(gated?'#a5bf86':'#304368',gated?.08+level*.17:.13+level*.12)):k.black?rgba(v.ink,.94):v.paper;c.fillRect(k.x,k.y,k.w,k.h);c.strokeStyle=machine&&gated?'#b8ec81':rgba(ink,k.black?.65:.42);c.lineWidth=v.gridWeight;c.strokeRect(k.x,k.y,k.w,k.h);
@@ -273,12 +455,12 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
       c.strokeStyle=rgba(electric,.55);c.lineWidth=v.gridWeight;c.strokeRect(bar.x,bar.y,bar.w,bar.h);const gradient=c.createLinearGradient(0,bar.y+bar.h,0,bar.y);gradient.addColorStop(0,'#456c37');gradient.addColorStop(.45,'#9ac66b');gradient.addColorStop(1,'#e6ffc0');c.fillStyle=gradient;c.fillRect(bar.x+2,bar.y+bar.h-height,bar.w-4,height);
       for(let yy=bar.y+3;yy<bar.y+bar.h;yy+=4)line(c,[[bar.x+1,yy],[bar.x+bar.w-1,yy]],rgba('#101b23',.25),.5);line(c,[[bar.x,bar.y+bar.h-height],[bar.x+bar.w,bar.y+bar.h-height]],'#d9f6b8',1.2);label(c,bar.key[0].toUpperCase(),bar.x+bar.w/2,bar.y+bar.h+11,'#d7e8c4',8,'center');label(c,bar.key==='sustain'?Math.round(value*100)+'%':value<1?Math.round(value*1000)+'m':value.toFixed(1)+'s',bar.x+bar.w/2,bar.y+bar.h+22,'#98ad99',7,'center');
     }
-    const compact=r.h<440,ly=r.y+r.h*.505,lh=r.h*(compact?.043:.073);
+    const compact=r.h<580,ly=r.y+r.h*(compact?.508:.49),lh=r.h*(compact?.04:.062);
     c.strokeStyle=rgba(electric,.32);c.lineWidth=v.gridWeight;c.strokeRect(r.x+pad,ly,r.w-pad*2,lh);
     const time=snap.time||0, recent=events.filter(e=>e.when<=time).slice(0,compact?1:3);
     for(let i=0;i<(compact?1:3);i++){const e=recent[i],text=e?`${i===0?'NOW ':'PAST'} ${api.noteName(e.midi).padEnd(3)} ${e.when.toFixed(3).padStart(7)}s`:'—';label(c,text,r.x+pad+6,ly+11+i*10,rgba('#d4dcf7',.8-i*.18),7.5);}
     const wave=snap.waveform||[],pts=[];for(let i=0;i<100;i++){const value=wave.length?clamp(wave[Math.floor(i/100*wave.length)]*v.signalScale,-1,1):0;pts.push([r.x+r.w*.48+i/99*r.w*.45,ly+lh/2+value*lh*.38]);}line(c,pts,rgba('#b8e8d2',.8),.8);
-    drawPrisms(r,true,v);drawKeyboard(r,true,v,t);c.restore();
+    drawPrisms(r,true,v,snap);drawKeyboard(r,true,v,snap);c.restore();
   }
   function drawTransfer(v,t,snap){
     const [left,machine]=layout(),right=dialRect(),outer=draftOuter(),stacked=machine.y>left.y+left.h*.5,voices=(snap.voices||[]).filter(voice=>voice.level>.001),time=snap.time||0,energy=Math.sqrt(clamp(Math.max(0,...voices.map(voice=>voice.level||0))*5)),duration=clamp(60/api.state.bpm*.95,.3,1.3);
@@ -288,15 +470,19 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
       if(stacked){const rail=left.x+left.w-3-lane*1.8,junction={x:rail,y:machine.y-9},entry={x:right.cx+right.rad*.72,y:machine.y+28};path.segments=[{a,b:{x:rail,y:a.y},c:{x:rail,y:a.y+24},d:{x:rail,y:a.y+40}},{a:{x:rail,y:a.y+40},b:{x:rail,y:left.y+left.h*.7},c:{x:rail,y:left.y+left.h},d:junction},{a:junction,b:{x:rail,y:machine.y+2},c:{x:entry.x,y:machine.y+2},d:entry},{a:entry,b:{x:right.cx,y:right.cy-right.rad*.8},c:{x:d.x,y:right.cy-right.rad*.4},d}];}
       for(const voice of voices){const anchor=anchors.get(voice.id);if(anchor?.u===undefined||Math.abs(voice.midi)%5!==lane)continue;const source=ringProjection(anchor);line(c,[[source.x,source.y],[a.x,a.y]],rgba(v.ink,.2+Math.sqrt(clamp(voice.level*5))*.5),.8);}
       const grad=c.createLinearGradient(a.x,a.y,d.x,d.y);grad.addColorStop(0,rgba(v.ink,.2+energy*.25));grad.addColorStop(.52,rgba(v.electric,.2+energy*.3));grad.addColorStop(1,rgba('#bbdfad',.2+energy*.6));c.strokeStyle=grad;c.lineWidth=.6+energy*.45;c.beginPath();c.moveTo(a.x,a.y);for(const segment of path.segments||[path])c.bezierCurveTo(segment.b.x,segment.b.y,segment.c.x,segment.c.y,segment.d.x,segment.d.y);c.stroke();
+      if(api.reducedMotion)continue;
       if(energy>.01)for(let j=0;j<7;j++){const f=(time*api.state.bpm/60*.36+j/7+lane*.04)%1,p=point(path,f);c.fillStyle=f<.4?rgba(v.ink,energy*.72):rgba('#c9eac8',energy*.9);c.fillRect(p.x,p.y,1.7,1.7);}
       for(const event of events){const age=time-event.when;if(age<0||age>duration||Math.abs(event.midi)%5!==lane)continue;for(let k=0;k<10;k++){const f=age/duration-k*.015;if(f<0)continue;const p=point(path,f);c.fillStyle=f<.4?rgba(v.ink,.9*(1-k/11)):rgba('#dcffbf',.95*(1-k/11));const size=k<2?3:1.7;c.fillRect(p.x,p.y,size,size);}}
       if(energy>.04){c.strokeStyle=rgba('#b9ed9f',energy*.35);c.beginPath();c.arc(d.x,d.y,2+energy*3,0,TAU);c.stroke();}
     }
   }
-  function cancel(){for(const p of contacts.values())if(p.midi!==undefined)(api.noteCancel||api.noteOff)(p.id);contacts.clear();navigation.clear();anchors.clear();pinch=null;keyIds.clear();}
+  function cancel(){
+    for(const id of contacts.keys())endContact({id},true);
+    anchors.clear();events=[];clearCursor();
+  }
   return {
     frame(t,dt){
-      elapsed=t;surface.resize();const w=surface.width,h=surface.height;if(!w||!h)return;
+      surface.resize();const w=surface.width,h=surface.height;if(!w||!h)return;
       const v={...definition.defaultAppearance,...api.state.appearance},snap=api.audio.snapshot(),target=new Float32Array(13);
       const latest=(snap.voices||[]).reduce((a,b)=>!a||(b.started||0)>(a.started||0)?b:a,null);if(latest)lastNote=latest.midi;
       for(const voice of snap.voices||[]){const i=keyIndex(voice.midi);target[i]=Math.max(target[i],Math.sqrt(clamp((voice.level||0)*4)));}
@@ -304,13 +490,37 @@ if(etchCell<0.65 && dot(gl_FragColor.rgb,vec3(.299,.587,.114))>.55)discard;`);};
       if(++frameCounter%3===0){traceHistory.push(Array.from(snap.waveform||[]).filter((_,i)=>i%4===0));if(traceHistory.length>9)traceHistory.shift();}
       if(t-keyWaveTime>=1/v.keyRefresh){keyWaveTime=t;keyWave=Array.from(snap.waveform||[]);}
       const gesture=[...contacts.values()].find(p=>p.role==='shape'),dial=dialRect(),yawTarget=gesture?(gesture.x/.7-.5)*2.6:0,tiltTarget=gesture?clamp((gesture.y-.25)*4,-.65,.65):0,ease=1-Math.exp(-dt*8);formPose.yaw=lerp(formPose.yaw,yawTarget,ease);formPose.tilt=lerp(formPose.tilt,tiltTarget,ease);formPose.pullX=lerp(formPose.pullX,gesture?clamp((gesture.pointerX-dial.cx)/dial.rad,-1,1):0,ease);formPose.pullY=lerp(formPose.pullY,gesture?clamp((gesture.pointerY-dial.cy)/dial.rad,-1,1):0,ease);formPose.grip=lerp(formPose.grip,gesture?1:0,1-Math.exp(-dt*(gesture?11:4)));if(!api.reducedMotion&&!navigation.size)ringPhase+=dt*v.ringDrift;
-      const energy=clamp((snap.rms||0)*4+Math.max(...levels)*.3,0,1);c.clearRect(0,0,w,h);const panes=layout();drawHand(panes[0],v,t,energy);drawMachine(panes[1],v,t,energy,snap);ringTime=t;updateRing(t,v,snap);drawTransfer(v,t,snap);if(anchors.size>192){const active=new Set((snap.voices||[]).map(voice=>voice.id));for(const id of anchors.keys())if(!active.has(id))anchors.delete(id);}
+      const energy=clamp((snap.rms||0)*4+Math.max(...levels)*.3,0,1),motionTime=api.reducedMotion?0:t;
+      c.clearRect(0,0,w,h);const panes=layout();
+      drawHand(panes[0],v,snap);drawMachine(panes[1],v,motionTime,energy,snap);
+      ringTime=motionTime;
+      if(ring)updateRing(motionTime,v,snap);else drawPrintedRing(v,snap);
+      drawTransfer(v,motionTime,snap);
+      if(anchors.size>192){const active=new Set((snap.voices||[]).map(voice=>voice.id));for(const id of anchors.keys())if(!active.has(id))anchors.delete(id);}
     },
-    onStep(step,when){const midi=api.quantize(pattern[step%16]);api.audio.pulse('hand-sequence-'+step,midi,{...api.state.sound,gain:.15,pan:step%2?.13:-.13},when,60/api.state.bpm*.32);record(midi,when,{step:step%16});},
+    onStep(step,when){
+      const i=step%16,cut=cutAt(i);
+      if(!cut)return;
+      const midi=api.quantize(pattern[i]),sixteenth=15/api.state.bpm;
+      const id='hand-sequence-'+i,options=impression(cut,i%2?.13:-.13);
+      api.audio.pulse(id,midi,options,when,sixteenth*(cut===2?.65:.34));
+      if(cut===2)bite(id,midi,options,when);
+      record(midi,when,{step:i,cut});
+    },
     cancel,
-    setPlaying(playing){if(!playing)events=events.filter(event=>event.source?.step===undefined);},
-    getData(){return {pattern:pattern.slice(),ringCamera:{...cameraState}};},
-    setData(data){cancel();if(Array.isArray(data?.pattern)&&data.pattern.length===16)pattern=data.pattern.map((v,i)=>Number.isFinite(v)?Math.round(clamp(v,0,7)):basePattern[i]);if(data?.ringCamera)for(const key of ['yaw','pitch','zoom'])if(Number.isFinite(data.ringCamera[key]))cameraState[key]=key==='zoom'?clamp(data.ringCamera[key],.6,1.4):data.ringCamera[key];},
-    destroy(){cancel();off();canvas.removeEventListener('wheel',wheel);if(ring){ring.scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});ring.renderer.dispose();ring.renderer.forceContextLoss();ring.el.remove();}reliefCanvas.width=0;reliefCanvas.height=0;surface.destroy();}
+    setPlaying(playing){if(!playing)events=events.filter(event=>event.source?.cut===undefined);},
+    getData(){return {pattern:pattern.slice(),accents:accents.slice(),ringCamera:{...cameraState}};},
+    setData(data){
+      cancel();
+      const valid=row=>Array.isArray(row)&&row.length===16;
+      if(valid(data?.pattern)){
+        pattern=basePattern.map((fallback,i)=>Number.isFinite(data.pattern[i])?Math.round(clamp(data.pattern[i],0,7)):fallback);
+        // Pre-engraving scores played every column. Never impose opening rests on them.
+        accents=Array(16).fill(1);
+      }
+      if(valid(data?.accents))accents=Array.from(data.accents,v=>Number.isFinite(v)?Math.round(clamp(v,0,2)):1);
+      if(data?.ringCamera)for(const key of ['yaw','pitch','zoom'])if(Number.isFinite(data.ringCamera[key]))cameraState[key]=key==='zoom'?clamp(data.ringCamera[key],.6,1.4):data.ringCamera[key];
+    },
+    destroy(){cancel();off();canvas.removeEventListener('wheel',wheel);canvas.removeEventListener('keydown',editStep);canvas.removeEventListener('blur',clearCursor);if(ring){ring.scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});ring.renderer.dispose();ring.renderer.forceContextLoss();ring.el.remove();}reliefCanvas.width=0;reliefCanvas.height=0;surface.destroy();}
   };
 }

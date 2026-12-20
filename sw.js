@@ -1,7 +1,7 @@
 /* Only DUO's explicit static shell is cached. Account and authentication routes
    are deliberately outside this worker's fetch handling. */
 const CACHE_PREFIX = 'duo-ember-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}20261201-collection-v44`;
+const CACHE_NAME = `${CACHE_PREFIX}20261220-collection-v47`;
 const BASE = new URL('./', self.location.href);
 const ASSETS = [
   'index.html', 'style.css', 'app.js', 'audio.js', 'ring.js',
@@ -9,17 +9,30 @@ const ASSETS = [
   'manifest.webmanifest', 'vendor/Tone.js', 'vendor/three.module.min.js',
   'collection.html', 'collection.css', 'collection.js', 'collection-audio.js',
   'instrument-layout.js', 'range-scrub.js', 'viewport-fit.js', 'render-performance.js', 'scene-postprocess.js', 'wavetable.js',
-  'instrument-menu.js', 'instrument-menu.css', 'instruments/catalog.js', 'instruments/kit.js', 'instruments/appearance-migration.js',
+  'instrument-menu.js', 'instrument-menu.css', 'instrument-menu.webp', 'instruments/catalog.js', 'instruments/kit.js', 'instruments/appearance-migration.js',
   'instruments/relay.js', 'instruments/relay-renderer.js', 'relay-voice.js', 'instruments/cellular.js', 'instruments/census.js',
   'instruments/swarm.js', 'instruments/swarm-pcb.js', 'instruments/graticule.js', 'instruments/graticule-console.js', 'instruments/waveform.js',
   'instruments/geo.js', 'instruments/hand.js', 'instruments/structure.js', 'instruments/granular.js',
-  'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/phase-volume.js', 'instruments/phase-crystal.js',
+  'instruments/blob-volume.js', 'vendor/three-marching-cubes.js', 'instruments/terrain.js', 'instruments/terrain-route.js', 'instruments/phase-volume.js', 'instruments/phase-crystal.js',
   'instruments/milkdrop.js', 'instruments/milkdrop-renderer.js',
   'instruments/receiver.js', 'instruments/receiver-renderer.js', 'receiver-voice.js',
   'instruments/telemetry.js', 'instruments/undercrypt.js', 'instruments/rotor.js', 'instruments/vesicle.js', 'instruments/vesicle-renderer.js', 'instruments/vesicle-scenery.js', 'instruments/vesicle-world.js',
   'instruments/roses-overgrowth.js', 'instruments/roses-garden.js', 'instruments/roses-ascii.js', 'instruments/roses.js', 'instruments/roses-renderer.js', 'instruments/roses-geometry.js', 'roses-voice.js',
   'instruments/crawl.js', 'instruments/crawl-world.js', 'instruments/crawl-renderer.js', 'instruments/crawl-habitat.js', 'instruments/crawl-audio.js',
   'instruments/grove.js', 'instruments/grove-world.js', 'instruments/grove-renderer.js',
+  'instruments/roses-rain.js',
+  'instruments/studies/cellular-optics.js', 'instruments/studies/cellular.js', 'instruments/studies/granular-fold.js',
+  'instruments/studies/granular-voice.js', 'instruments/studies/granular.js', 'instruments/studies/grove-valley.js',
+  'instruments/studies/grove-wildlife.js', 'instruments/studies/grove.js', 'instruments/studies/index.js',
+  'instruments/studies/phase-volume-glass.js', 'instruments/studies/phase-volume.js', 'instruments/studies/receiver-dial.js',
+  'instruments/studies/receiver-field.js', 'instruments/studies/receiver.js', 'instruments/studies/relay-foundry.js',
+  'instruments/studies/relay-steel.js', 'instruments/studies/relay.js', 'instruments/studies/roses-rain-print.js',
+  'instruments/studies/roses-rain.js', 'instruments/studies/swarm-flight.js', 'instruments/studies/swarm-machine.js',
+  'instruments/studies/swarm.js', 'instruments/studies/telemetry-chart.js', 'instruments/studies/telemetry-mechanics.js',
+  'instruments/studies/telemetry.js', 'instruments/studies/undercrypt-cut.js', 'instruments/studies/undercrypt.js',
+  'instruments/studies/vesicle.js', 'art-direction/vesicle-study/head.js', 'art-direction/vesicle-study/animal.js',
+  'art-direction/vesicle-study/shell.js', 'art-direction/vesicle-study/caustic.js', 'art-direction/vesicle-study/medusa.js',
+  'art-direction/vesicle-study/ocean.js', 'art-direction/vesicle-study/study.js', 'instrument-studies.webp',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'
 ].map(path => new URL(path, BASE).href);
 const ASSET_SET = new Set(ASSETS);
@@ -68,6 +81,9 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  // This opt-in changes the client-side catalogue only. Share the same shell.
+  if (request.mode === 'navigate' && url.pathname === new URL(COLLECTION).pathname &&
+      url.search === '?studies=1') url.search = '';
   if (url.origin !== BASE.origin || url.search) return;
   // Navigation Request URLs can retain the client-side instrument fragment.
   // It selects app state, not a different cached document or static asset.

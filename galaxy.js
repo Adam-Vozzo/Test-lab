@@ -28,13 +28,18 @@ const landmarks=[
  ['Pluck',.9,-.9,-.4],['Glass',1.4,.45,-.75],['Brass',1.2,.95,.75],['Overtones',1.6,1.15,-.1],
  ['Resonant',.65,1.3,-1.1],['Sawtooth',1.7,-.15,.35],['Air',1.85,.5,1.15],['Edge',1.8,-1.1,1.3]
 ].map(([name,x,y,z],index)=>({name,position:new THREE.Vector3(x,y,z),index}));
+const sweepStops=['Warm','Glass'].map(name=>landmarks.find(item=>item.name===name));
+function filterAt({x,y,z}){
+ return {cutoff:20*1000**((clamp(x,-2,2)+2)/4),resonance:.1+(clamp(y,-1.5,1.5)+1.5)/3*11.9,detune:(clamp(z,-1.5,1.5)+1.5)/3*40};
+}
 const icon={orbit:'<circle cx="10" cy="10" r="3"/><ellipse cx="10" cy="10" rx="8" ry="5" transform="rotate(-30 10 10)"/>',pan:'<path d="M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3M5 7l-3 3 3 3M15 7l3 3-3 3"/>',tune:'<circle cx="10" cy="10" r="5"/><path d="M10 1v5m0 8v5M1 10h5m8 0h5"/>',reset:'<path d="M4 6a7 7 0 1 1-1 8M4 2v5h5"/>',minus:'<path d="M4 10h12"/>',plus:'<path d="M4 10h12M10 4v12"/>'};
 const svg=name=>`<svg viewBox="0 0 20 20" aria-hidden="true">${icon[name]}</svg>`;
 
 /** A navigable timbre galaxy. Camera motion changes the view; the crosshair's
  * actual XYZ position maps to cutoff, resonance and oscillator detune. */
 export class GalaxyScene {
- constructor(host,{getVisual=()=>({}),getPalette=()=>({}),getSound=()=>({}),getActivity=()=>({}),onChange=()=>{},onViewChange=()=>{}}={}){
+ constructor(host,{getVisual=()=>({}),getPalette=()=>({}),getSound=()=>({}),getActivity=()=>({}),onChange=()=>{},onPreview=()=>{},onViewChange=()=>{}}={}){
+  this.onPreview=onPreview;
   this.host=host;host.classList.add('galaxy-stage');host.dataset.galaxyMode='orbit';this.getVisual=getVisual;this.getPalette=getPalette;this.getSound=getSound;this.getActivity=getActivity;this.onChange=onChange;this.onViewChange=onViewChange;
   this.mode='orbit';this.pointers=new Map();this.target=new THREE.Vector3();this.azimuth=.25;this.elevation=.34;this.distance=5.6;this.dragging=false;this.dead=false;this.clock=0;this.lastFrame=0;this.viewVersion=0;
   this.cursor=V();this.raycaster=new THREE.Raycaster();this.dragPlane=new THREE.Plane();this.dragOffset=V();this.rayPoint=V();this.camera=new THREE.PerspectiveCamera(43,1,.05,60);
@@ -155,7 +160,7 @@ export class GalaxyScene {
  bind(){
   this.host.addEventListener('contextmenu',e=>{if(!e.target.closest('.galaxy-controls'))e.preventDefault();},this.events);
   this.controls.addEventListener('pointerdown',e=>e.stopPropagation(),this.events);
-  this.controls.addEventListener('click',e=>{const button=e.target.closest('button');if(!button)return;if(button.dataset.galaxyMode){this.mode=button.dataset.galaxyMode;this.controls.querySelectorAll('[data-galaxy-mode]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.galaxyMode===this.mode));this.host.dataset.galaxyMode=this.mode;this.live.textContent=this.mode==='tune'?'Drag to position the crosshair. Depth changes detune.':this.mode==='pan'?'Drag to pan the galaxy.':'Drag to orbit. Pinch or scroll to zoom.';}
+  this.controls.addEventListener('click',e=>{const button=e.target.closest('button');if(!button)return;this.endSweep();if(button.dataset.galaxyMode){this.mode=button.dataset.galaxyMode;this.controls.querySelectorAll('[data-galaxy-mode]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.galaxyMode===this.mode));this.host.dataset.galaxyMode=this.mode;this.live.textContent=this.mode==='tune'?'Drag the crosshair to tune. Drag between Warm and Glass for a temporary filter sweep. Release to return.':this.mode==='pan'?'Drag to pan the galaxy.':'Drag to orbit. Pinch or scroll to zoom.';}
    else if(button.dataset.galaxyAction==='reset'){this.azimuth=.25;this.elevation=.34;this.distance=5.6;this.target.set(0,0,0);this.updateCamera();this.saveView();}
    else this.zoom(button.dataset.galaxyAction==='in'?.84:1.19);
   },this.events);
@@ -167,14 +172,33 @@ export class GalaxyScene {
   this.host.addEventListener('keydown',e=>{if(e.target.closest('.galaxy-controls'))return;let used=true;this.syncCursor();const step=e.shiftKey?.18:.055;if(e.key==='ArrowLeft')this.cursor.x-=step;else if(e.key==='ArrowRight')this.cursor.x+=step;else if(e.key==='ArrowUp')this.cursor.y+=step;else if(e.key==='ArrowDown')this.cursor.y-=step;else if(e.key==='PageUp')this.cursor.z+=step;else if(e.key==='PageDown')this.cursor.z-=step;else if(e.key==='+'||e.key==='=')this.zoom(.88);else if(e.key==='-')this.zoom(1.14);else used=false;if(used){e.preventDefault();e.stopPropagation();if(!['+','=','-'].includes(e.key))this.changePoint(this.cursor);}},this.events);
  }
  syncCursor(){const s=this.getSound();this.cursor.set(clamp(Math.log(Math.max(20,s.cutoff||2400)/20)/Math.log(1000),0,1)*4-2,(clamp(s.resonance??4.5,.1,12)-.1)/11.9*3-1.5,clamp((s.detune??8)/40,0,1)*3-1.5);}
- changePoint(point){const x=clamp(point.x,-2,2),y=clamp(point.y,-1.5,1.5),z=clamp(point.z,-1.5,1.5);this.onChange({cutoff:20*1000**((x+2)/4),resonance:.1+(y+1.5)/3*11.9,detune:(z+1.5)/3*40});this.cursor.set(x,y,z);this.viewVersion++;}
+ changePoint(point){this.onChange(filterAt(point));this.cursor.set(clamp(point.x,-2,2),clamp(point.y,-1.5,1.5),clamp(point.z,-1.5,1.5));this.viewVersion++;}
+ sweepPath(){
+  if(this.mode!=='tune')return null;
+  const pair=sweepStops.map(stop=>({...stop,...this.project(stop.position),depth:-stop.position.clone().applyMatrix4(this.camera.matrixWorldInverse).z}));
+  if(pair.some(p=>!p.visible||p.x<10||p.x>this.width-12||p.y<14||p.y>this.height-43))return null;
+  return Math.hypot(pair[0].x-pair[1].x,pair[0].y-pair[1].y)>54?pair:null;
+ }
+ endSweep(){
+  if(this.gesture?.type!=='sweep')return;
+  if(this.gesture.moved){this.onPreview(null);this.syncCursor();this.viewVersion++;}
+  this.gesture=null;
+ }
+ cancelGestures(){
+  this.endSweep();this.pointers.clear();this.gesture=null;this.pinch=null;this.dragging=false;
+ }
  local(e){const r=this.host.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};}
  rayAt(point){this.raycaster.setFromCamera(new THREE.Vector2(point.x/this.width*2-1,1-point.y/this.height*2),this.camera);return this.raycaster.ray;}
  pointerDown(e){
   if(e.target.closest('.galaxy-controls')||e.button>2)return;e.preventDefault();this.host.focus({preventScroll:true});this.host.setPointerCapture(e.pointerId);const point=this.local(e);this.pointers.set(e.pointerId,{...point,startX:point.x,startY:point.y});this.dragging=true;this.syncCursor();
-  if(this.pointers.size===2){this.gesture=null;this.pinch=this.pinchState();return;}
+  if(this.pointers.size>=2){this.endSweep();this.gesture=null;this.pinch=this.pinchState();return;}
   const c=this.projectCrosshair(),near=Math.hypot(point.x-c.x,point.y-c.y)<20;
   this.gesture={type:e.shiftKey||e.button===2?'pan':near||this.mode==='tune'?'tune':this.mode,start:point,moved:false};
+  const path=this.gesture.type==='tune'&&this.sweepPath();
+  if(path){
+   const from=path.findIndex(p=>Math.hypot(point.x-p.x,point.y-p.y)<(e.pointerType==='touch'?16:11));
+   if(from>=0){Object.assign(this.gesture,{type:'sweep',from:path[from],to:path[1-from]});return;}
+  }
   if(this.gesture.type==='tune'){const normal=this.camera.getWorldDirection(V());this.dragPlane.setFromNormalAndCoplanarPoint(normal,this.cursor);const hit=this.rayAt(point).intersectPlane(this.dragPlane,this.rayPoint);this.dragOffset.copy(near&&hit?this.cursor.clone().sub(hit):V());if(!near&&hit&&e.pointerType!=='touch')this.changePoint(hit);}
  }
  pinchState(){const pts=[...this.pointers.values()];return{x:(pts[0].x+pts[1].x)/2,y:(pts[0].y+pts[1].y)/2,distance:Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y)};}
@@ -182,11 +206,36 @@ export class GalaxyScene {
   const old=this.pointers.get(e.pointerId);if(!old)return;e.preventDefault();const point=this.local(e),dx=point.x-old.x,dy=point.y-old.y;this.pointers.set(e.pointerId,{...old,...point});
   if(this.pointers.size>1){const next=this.pinchState();if(this.pinch){this.distance=clamp(this.distance*this.pinch.distance/Math.max(12,next.distance),3,14);this.pan(next.x-this.pinch.x,next.y-this.pinch.y);this.updateCamera();}this.pinch=next;return;}
   const g=this.gesture;if(!g)return;if(Math.hypot(point.x-g.start.x,point.y-g.start.y)>4)g.moved=true;
-  if(g.type==='orbit'){this.azimuth-=dx*.006;this.elevation+=dy*.006;this.updateCamera();}
+  if(g.type==='sweep'){
+   if(!g.moved)return;
+   const {from,to}=g,x=to.x-from.x,y=to.y-from.y;
+   const fraction=clamp(((point.x-from.x)*x+(point.y-from.y)*y)/(x*x+y*y),0,1);
+   // Perspective-correct interpolation keeps the reticle under the drag
+   // even when an orbit brings one end of the path much closer.
+   const t=fraction*from.depth/((1-fraction)*to.depth+fraction*from.depth);
+   if(t===g.last)return;
+   g.last=t;this.cursor.lerpVectors(from.position,to.position,t);
+   this.onPreview(filterAt(this.cursor));this.viewVersion++;
+  }
+  else if(g.type==='orbit'){this.azimuth-=dx*.006;this.elevation+=dy*.006;this.updateCamera();}
   else if(g.type==='pan')this.pan(dx,dy);
   else{const hit=this.rayAt(point).intersectPlane(this.dragPlane,this.rayPoint);if(hit)this.changePoint(hit.add(this.dragOffset));}
  }
- pointerUp(e){if(!this.pointers.has(e.pointerId))return;const g=this.gesture,point=this.pointers.get(e.pointerId);this.pointers.delete(e.pointerId);if(!this.pointers.size){if(g&&!g.moved&&e.type==='pointerup'&&g.type!=='pan'){const nearest=this.labelHits?.map(l=>({...l,d:Math.hypot(l.x-point.x,l.y-point.y)})).sort((a,b)=>a.d-b.d)[0];if(nearest&&nearest.d<23)this.changePoint(landmarks[nearest.index].position);else if(g.type==='tune'){const hit=this.rayAt(point).intersectPlane(this.dragPlane,this.rayPoint);if(hit)this.changePoint(hit.add(this.dragOffset));}}this.dragging=false;this.gesture=null;this.pinch=null;this.saveView();}else{this.gesture=null;this.pinch=null;}}
+ pointerUp(e){
+  if(!this.pointers.has(e.pointerId))return;
+  const g=this.gesture,point=this.pointers.get(e.pointerId);this.pointers.delete(e.pointerId);
+  this.endSweep();
+  if(!this.pointers.size){
+   if(g&&!g.moved&&e.type==='pointerup'&&g.type!=='pan'){
+    const nearest=this.labelHits?.map(l=>({...l,d:Math.hypot(l.x-point.x,l.y-point.y)})).sort((a,b)=>a.d-b.d)[0];
+    if(g.type==='sweep')this.changePoint(g.from.position);
+    else if(nearest&&nearest.d<23)this.changePoint(landmarks[nearest.index].position);
+    else if(g.type==='tune'){const hit=this.rayAt(point).intersectPlane(this.dragPlane,this.rayPoint);if(hit)this.changePoint(hit.add(this.dragOffset));}
+   }
+   this.dragging=false;this.saveView();
+  }
+  this.gesture=null;this.pinch=null;
+ }
  pan(dx,dy){const scale=2*this.distance*Math.tan(THREE.MathUtils.degToRad(this.camera.fov*.5))/Math.max(1,this.height);const right=V().setFromMatrixColumn(this.camera.matrixWorld,0),up=V().setFromMatrixColumn(this.camera.matrixWorld,1);this.target.addScaledVector(right,-dx*scale).addScaledVector(up,dy*scale);this.target.clampScalar(-2.5,2.5);this.updateCamera();}
  zoom(factor){this.distance=clamp(this.distance*factor,3,14);this.updateCamera();this.saveView();}
  updateCamera(){
@@ -262,6 +311,19 @@ export class GalaxyScene {
   const origin=this.project(V());for(const axis of axes){const end=this.project(axis.v);if(!end.visible)continue;c.globalAlpha=grid*.5;c.strokeStyle=axis.color;c.lineWidth=val(v,'gridWeight',1,.3,2)*.8;c.setLineDash([1,5]);c.beginPath();c.moveTo(origin.x,origin.y);c.lineTo(end.x,end.y);c.stroke();c.setLineDash([]);if(v.copyVisibility!=='none'&&h>160){c.globalAlpha=.55;c.fillStyle=axis.color;c.font='8px '+UI_FONT;if(end.x>5&&end.x<w-65&&end.y>10&&end.y<h-40)c.fillText(axis.label,end.x+6,end.y);}}
   const font=clamp(w/48,9,12)*val(v,'labelScale',1,.9,1.25);c.font=`600 ${font}px ${UI_FONT}`;c.textBaseline='middle';if('letterSpacing'in c)c.letterSpacing=(font*(v.textTracking||0))+'px';this.labelHits=[];const occupied=[];
   const sorted=landmarks.map(l=>({...l,point:this.project(l.position),distance:l.position.distanceTo(this.cursor)})).sort((a,b)=>a.distance-b.distance);
+  const path=this.sweepPath();
+  if(path){
+   // Reserve these two captions before laying out the other constellations.
+   sorted.sort((a,b)=>Number(path.some(pt=>pt.index===b.index))-Number(path.some(pt=>pt.index===a.index)));
+   const [from,to]=path;
+   c.save();c.strokeStyle=fg;c.lineWidth=1;c.globalAlpha=this.gesture?.type==='sweep'?.88:.55;
+   c.setLineDash([2,4]);c.beginPath();c.moveTo(from.x,from.y);c.lineTo(to.x,to.y);c.stroke();
+   c.setLineDash([]);c.globalAlpha=1;
+   for(const pt of path){
+    c.strokeStyle=accent;c.lineWidth=1.5;c.beginPath();c.arc(pt.x,pt.y,6,0,TAU);c.stroke();
+   }
+   c.restore();
+  }
   for(const l of sorted){const pt=l.point;if(!pt.visible||pt.x<8||pt.x>w-12||pt.y<12||pt.y>h-39)continue;const selected=l.distance<.35;this.labelHits.push({x:pt.x,y:pt.y,index:l.index});c.globalAlpha=selected?1:.75;c.fillStyle=selected?accent:fg;c.beginPath();c.arc(pt.x,pt.y,selected?2.4:1.3,0,TAU);c.fill();if(v.copyVisibility==='none')continue;const tx=pt.x+7,ty=pt.y-7,tw=c.measureText(l.name).width;if(tx+tw>w-6||occupied.some(r=>tx<r.x+r.w&&tx+tw>r.x&&ty<r.y+font+5&&ty+font+5>r.y))continue;if(h<130&&l.index%2)continue;occupied.push({x:tx,y:ty,w:tw});c.globalAlpha=selected?1:.72;c.fillText(l.name,tx,ty);}
   // A screen-space reticle supplements the three perpendicular world-space rings.
   if(cursor.visible){c.globalAlpha=1;c.strokeStyle=fg;c.lineWidth=1.4;c.beginPath();c.arc(cursor.x,cursor.y,7,0,TAU);c.stroke();c.strokeStyle=secondary;c.lineWidth=.8;c.beginPath();c.arc(cursor.x,cursor.y,10,0,TAU);c.stroke();c.strokeStyle=fg;c.beginPath();for(const [x,y]of [[-15,0],[15,0],[0,-15],[0,15]]){c.moveTo(cursor.x+x,cursor.y+y);c.lineTo(cursor.x+x*.65,cursor.y+y*.65);}c.stroke();c.fillStyle=accent;c.beginPath();c.arc(cursor.x,cursor.y,1.7,0,TAU);c.fill();
@@ -269,5 +331,5 @@ export class GalaxyScene {
   }
   c.restore();
  }
- dispose(){this.dead=true;cancelAnimationFrame(this.raf);this.controller.abort();this.resizeObserver.disconnect();this.scene.traverse(o=>{o.geometry?.dispose();if(o.material){for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();}});this.renderer?.dispose();this.canvas.remove();this.overlay.remove();this.controls.remove();this.live.remove();}
+ dispose(){this.cancelGestures();this.dead=true;cancelAnimationFrame(this.raf);this.controller.abort();this.resizeObserver.disconnect();this.scene.traverse(o=>{o.geometry?.dispose();if(o.material){for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();}});this.renderer?.dispose();this.canvas.remove();this.overlay.remove();this.controls.remove();this.live.remove();}
 }

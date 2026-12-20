@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#021b22">
+<title>Vesicle · DUO material study</title>
+<style>
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#021b22;color:#f7efe2;font:16px Georgia,serif}
+body{height:100dvh;position:relative;isolation:isolate;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#water{z-index:-2}
+body::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#06192526 0%,transparent 24%,#04182110 65%,#000f15c9 100%);pointer-events:none;z-index:-1}
+button,input{cursor:pointer;touch-action:manipulation}
+button{border:0;background:transparent;color:inherit;padding:0;font:inherit}
+:focus-visible{outline:2px solid #ffb58b;outline-offset:3px}
+header{z-index:3;position:absolute;left:max(3.6%,env(safe-area-inset-left));right:max(3.6%,env(safe-area-inset-right));top:max(3vh,env(safe-area-inset-top));display:flex;align-items:center;justify-content:space-between;pointer-events:none;text-shadow:0 1px 3px #001e26}
+h1{font-size:clamp(15px,2vw,30px);font-weight:400;letter-spacing:.37em;margin:0}
+#cue{color:#f0e9db;font-size:clamp(13px,1.25vw,19px);font-style:italic}
+main{position:absolute;inset:0 0 calc(13% + env(safe-area-inset-bottom));touch-action:none;overflow:hidden}
+#egg{position:absolute;border-radius:50%;touch-action:none;-webkit-tap-highlight-color:transparent}
+#egg{background:radial-gradient(ellipse 43% 45% at 50% 51%,#011a21da,#011c26bb 80%,transparent 100%)}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.note{position:absolute;display:grid;place-items:center;transform:translate(-50%,-50%);text-shadow:0 2px 4px #000f16;letter-spacing:.055em;touch-action:none;min-width:44px;min-height:44px;border-radius:50%;-webkit-tap-highlight-color:transparent}
+.note.active{color:#fff0d7}
+footer{position:absolute;inset:auto max(4%,env(safe-area-inset-right)) max(2.4vh,env(safe-area-inset-bottom)) max(4%,env(safe-area-inset-left));display:grid;grid-template-columns:auto repeat(3,1fr);gap:5vw;align-items:center}
+#play{min-width:65px;display:flex;gap:.75em;align-items:center;justify-content:center;min-height:44px;font-variant-numeric:tabular-nums;font-size:clamp(18px,2.3vw,36px)}
+#play::before{content:"";border-left:.65em solid;border-top:.37em solid transparent;border-bottom:.37em solid transparent}
+#play[aria-pressed=true]::before{border:solid;border-width:0 .17em;height:.75em;width:.22em}
+label{position:relative;display:block;font-size:clamp(14px,1.5vw,24px);font-style:italic;min-width:0}
+label::before{position:absolute;content:"";height:80%;width:1px;background:#eadac178;top:10%;left:-2.5vw}
+input{display:block;width:100%;height:44px;margin:-5px 0 -6px;appearance:none;-webkit-appearance:none;background:linear-gradient(#ebd7c6ba 0 0) left center/100% 1px no-repeat,repeating-linear-gradient(to right,#e3d0b493 0 1px,transparent 1px 5%) left calc(50% - 3px)/100% 7px no-repeat;touch-action:none}
+input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:radial-gradient(circle at 36% 28%,white,#ecd9c6 22%,#9e8574 58%,#edd7c2);box-shadow:0 2px 4px #03171b}
+input::-moz-range-thumb{width:15px;height:15px;border-radius:50%;background:#eed8bc;border:0}
+@media(max-aspect-ratio:4/5){main{bottom:calc(15% + env(safe-area-inset-bottom))}footer{bottom:max(3vh,env(safe-area-inset-bottom))}#play{min-width:45px;gap:.44em}#cue{font-size:12px}header{top:max(2.5vh,env(safe-area-inset-top))}}
+@media(max-height:490px){main{bottom:calc(56px + env(safe-area-inset-bottom))}footer{bottom:env(safe-area-inset-bottom)}label{font-size:14px}header{top:max(10px,env(safe-area-inset-top))}}
+</style>
+</head>
+<body>
+<canvas id="water" aria-hidden="true"></canvas>
+<header><h1>VESICLE</h1><span id="cue" role="status">Sweep the three bubbles</span></header>
+<main aria-label="Musical current">
+<button id="egg" aria-label="Touch the shell to hear the larva repeat the last phrase">
+<canvas id="animal" aria-hidden="true"></canvas>
+<canvas id="shell" aria-hidden="true"></canvas>
+</button>
+<canvas id="field" aria-hidden="true"></canvas>
+<button class="note" aria-label="Play D3">D3</button>
+<button class="note" aria-label="Play A3">A3</button>
+<button class="note" aria-label="Play F4">F4</button>
+</main>
+<footer>
+<button id="play" aria-label="Play at 72 beats per minute" aria-pressed="false">72</button>
+<label>Current<input id="current" type="range" min="0" max="100" value="57"></label>
+<label>Bloom<input id="bloom" type="range" min="0" max="100" value="40"></label>
+<label>Echo<input id="echo" type="range" min="0" max="100" value="22"></label>
+</footer>
+<script src="head.js"></script>
+<script src="animal.js"></script>
+<script src="shell.js"></script>
+<script src="caustic.js"></script>
+<script src="medusa.js"></script>
+<script src="ocean.js"></script>
+<script src="study.js"></script>
+</body></html>

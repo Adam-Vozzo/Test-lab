@@ -138,7 +138,10 @@ export class AudioEngine {
     this.master = own(new T.Gain(0));
     this.meter = own(new T.Meter({ normalRange: true, smoothing: .82 }));
     this.waveform = own(new T.Waveform(128));
-    this.filter.chain(this.delay, this.reverb, this.compressor, this.limiter, this.master);
+    // Match Signal's quieter opening to the collection without changing
+    // compressor response, the user's volume setting or the limiter ceiling.
+    const trim = own(new T.Gain(10 ** (8 / 20)));
+    this.filter.chain(this.delay, this.reverb, this.compressor, trim, this.limiter, this.master);
     this.master.toDestination();
     this.master.connect(this.meter);
     this.master.connect(this.waveform);

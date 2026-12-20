@@ -68,7 +68,8 @@ async def run(base):
                 await page.mouse.up();await page.evaluate("dispatchEvent(new Event('duo:transport'))")
             await page.wait_for_function('window.ready');report['activatedAfterRelease']=True
             cache=await page.evaluate('''async()=>{const names=await caches.keys(),name=names.find(n=>n.startsWith('duo-ember-shell-')),c=await caches.open(name),assets=[];for(const request of await c.keys()){const bytes=await(await c.match(request)).arrayBuffer(),hash=await crypto.subtle.digest('SHA-256',bytes);assets.push({path:new URL(request.url).pathname.split('/Test-lab/')[1],sha256:[...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,'0')).join('')});}return{names,name,assets};}''')
-            assert set(cache['names'])=={NEW,'unrelated-app'};assert len(cache['assets'])==74,len(cache['assets'])
+            assert set(cache['names'])=={NEW,'unrelated-app'};assert len(cache['assets'])==122,len(cache['assets'])
+            assert {'instrument-menu.webp','instruments/terrain-route.js','instruments/roses-rain.js'} <= {asset['path'] for asset in cache['assets']}
             def verify_hashes():
                 for asset in cache['assets']:assert hashlib.sha256((ROOT/asset['path']).read_bytes()).hexdigest()==asset['sha256'],asset['path']
             verify_hashes();report['cachedFiles']=cache['assets'];report['cacheCount']=len(cache['assets']);report['unrelatedCachePreserved']=True
@@ -91,6 +92,16 @@ async def run(base):
                 report['offlineRoutes'].append(id)
             assert len(report['offlineRoutes'])==len(ids),(report['offlineRoutes'],ids)
             assert set(report['offlineRoutes'])==set(ids),(report['offlineRoutes'],ids)
+            response=await page.goto(base+'collection.html?studies=1#cellular',wait_until='domcontentloaded')
+            assert response.from_service_worker and response.status==200
+            await page.wait_for_selector('#stage[data-edition="study"][data-instrument="cellular"] canvas')
+            studies=await page.locator('#collection-list a').evaluate_all("links=>links.slice(0,11).map(a=>a.dataset.instrument)")
+            report['offlineStudies']=[]
+            for id in studies:
+                await page.evaluate("id=>location.hash=id",id)
+                await page.wait_for_function("id=>document.querySelector('#stage').dataset.instrument===id&&document.querySelector('#stage').dataset.edition==='study'&&!document.querySelector('#play').disabled",arg=id)
+                report['offlineStudies'].append(id)
+            assert len(set(report['offlineStudies']))==11
             response=await page.goto(base+'index.html#signal',wait_until='domcontentloaded');assert response.from_service_worker and response.status==200
             assert hashlib.sha256(await response.body()).hexdigest()==hashlib.sha256((ROOT/'index.html').read_bytes()).hexdigest()
             await page.wait_for_function("!!document.querySelector('.galaxy-controls')");report['offlineSignal']=True
