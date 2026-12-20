@@ -51,6 +51,7 @@ export const definition={
 
 const value=(controls,lane,key,fallback=.5)=>clamp(controls.find(control=>control.lane===lane&&control.key===key)?.value??fallback);
 const divisions=[1,2,3,4,6,8];
+const entrances=[0,2,1,4];
 
 /** The visible panel is the only source of the four circuit patches. */
 export function crawlVoice(lane,controls,sound,quantize){
@@ -62,32 +63,57 @@ export function crawlVoice(lane,controls,sound,quantize){
  if(lane===0){
   // A rounded fundamental with a small harmonic edge; the low circuit never
   // becomes a brittle saw or a high-index FM oscillator.
-  options={...common,waveform:shape<.34?'sine':shape<.74?'triangle':'wavetable',tablePosition:.08+shape*.2,tableWarp:shape*.10,index:shape*.12,ratio:2,attack:.018,decay:.18+decay*.25,sustain:.64,release:.20+decay*.8,cutoff:180*Math.pow(20,tone),gain:common.gain*.92};
+  options={...common,waveform:shape<.34?'sine':shape<.74?'triangle':'wavetable',tablePosition:.08+shape*.2,tableWarp:shape*.10,index:shape*.12,ratio:2,attack:.012,decay:.12+decay*.26,sustain:.38,release:.10+decay*.44,cutoff:180*Math.pow(20,tone),gain:common.gain*.84};
  }else if(lane===1){
-  options={...common,waveform:'sine',ratio:[1,1.5,2,3][Math.min(3,Math.floor(shape*4))],index:.22+shape*2.4,attack:.008,decay:.16+decay*.7,sustain:.10,release:.38+decay*1.65,cutoff:900*Math.pow(9,tone),gain:common.gain*.60};
+  options={...common,waveform:'sine',ratio:[1,1.5,2,3][Math.min(3,Math.floor(shape*4))],index:.32+shape*2.4,attack:.006,decay:.13+decay*.5,sustain:.10,release:.18+decay*.72,cutoff:900*Math.pow(9,tone),gain:common.gain*.76};
  }else if(lane===2){
-  options={...common,waveform:'wavetable',tablePosition:.14+shape*.54,tableWarp:.06+shape*.27,index:0,ratio:1,attack:.007,decay:.10+decay*.40,sustain:.16,release:.16+decay*.9,cutoff:700*Math.pow(10,tone),gain:common.gain*.57};
+  options={...common,waveform:'wavetable',tablePosition:.14+shape*.54,tableWarp:.06+shape*.27,index:0,ratio:1,attack:.005,decay:.06+decay*.24,sustain:.12,release:.06+decay*.34,cutoff:700*Math.pow(10,tone),gain:common.gain*.70};
  }else{
   options={...common,waveform:'receiver',sideband:.15+shape*.48,spread:.10+detune*.25,air:.025+shape*.055,drift:.12+detune*.15,bandwidth:.25+tone*.65,index:0,ratio:1,attack:.10+decay*.16,decay:.30+decay*.45,sustain:.5,release:.70+decay*1.8,cutoff:550*Math.pow(11,tone),gain:common.gain*.5};
  }
  return{midi,options,division:divisions[Math.min(divisions.length-1,Math.floor(read('division')*divisions.length))],gate:.18+read('gate')*.76};
 }
 
+/** Apply a three-part accent to the actual visit, never to the guide tap or
+ * an estimated arrival time. Pitch and timbre still come from the circuit. */
+export function crawlContactVoice(voice,stop){
+ const {midi,options,gate}=voice;
+ if(stop==null)return{midi,options:{...options,velocity:options.velocity*.65},duration:.07+gate*.12};
+ const velocity=options.velocity*[1.16,.78,.96][stop],duration=(.09+gate*.15)*[1,.61,1.4][stop];
+ return{midi,options:{...options,velocity,attack:Math.min(.012,options.attack),release:Math.min(.68,options.release)*[.65,.32,1][stop]},duration};
+}
+
+// A short third harmonic gives a low sine tap a front edge on small speakers.
+// Taper it out toward C3. The sustained voice keeps the original circuit.
+export function crawlTapHarmonic(lane,{midi,options}){
+ if(lane!==0||options.waveform!=='sine'||midi>=48)return null;
+ const velocity=options.velocity*.23*clamp((48-midi)/6);
+ return{midi:midi+12*Math.log2(3),options:{...options,velocity,index:0,attack:.005,decay:.082,sustain:0,release:.052},duration:.042};
+}
+
 export function mount(host,api){
  const shell=document.createElement('div');shell.className='crawl-instrument';shell.style.cssText='position:relative;width:100%;height:100%;min-height:0;';host.append(shell);
  const style=document.createElement('style');style.textContent=`.crawl-instrument::after{content:'';position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,transparent 0 2px,rgba(3,6,12,.12) 2px 3px),radial-gradient(ellipse at 50% 48%,transparent 58%,rgba(2,6,12,.23) 100%)}.crawl-mode{position:absolute;top:6px;right:12px;display:flex;gap:3px;z-index:2;background:rgba(8,15,18,.83);border-radius:3px;font:10px "SFMono-Regular",Consolas,monospace}.crawl-mode button{min-width:64px;min-height:44px;padding:0 10px;border:1px solid transparent;border-radius:2px;background:transparent;color:var(--muted);font:inherit;letter-spacing:.08em;text-transform:uppercase;touch-action:manipulation;-webkit-user-select:none;user-select:none}.crawl-mode button[aria-pressed=true]{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 35%,transparent);background:color-mix(in srgb,var(--accent) 6%,transparent)}.crawl-mode button:focus-visible{outline:1px solid var(--accent);outline-offset:2px}@media(max-width:500px){.crawl-mode{right:6px;gap:0}.crawl-mode button{min-width:58px;padding:0 7px}}`;shell.append(style);
- const surface=createSurface(shell,{label:'Crawl. Creatures operate the sound controls. Touch or drag anywhere to guide the nearest creature; the controls cannot be changed directly. Wander releases a creature when you lift. Guide leaves its destination in place. Use the arrow keys to guide a creature, W for Wander, G for Guide, or Escape to release guidance.'}),c=surface.ctx,world=new CrawlWorld(4187),renderer=new CrawlRenderer(),profile=signalRenderProfile(),gate=createFrameGate(profile.mobile?60:90);
+ const surface=createSurface(shell,{label:'Crawl. Only creatures operate the controls. Touch or drag to guide one. In Guide, tap three controls to loop a patrol. Drag from a creature to choose it for the first stop. Arrow keys steer, release to set a stop. G selects Guide. W selects Wander and clears patrols. Escape releases guidance.'}),c=surface.ctx,world=new CrawlWorld(4187),renderer=new CrawlRenderer(),profile=signalRenderProfile(),gate=createFrameGate(profile.mobile?60:90);
  surface.resize=()=>{const r=surface.canvas.getBoundingClientRect(),w=Math.max(1,r.width),h=Math.max(1,r.height),d=renderPixelRatio(w,h,window.devicePixelRatio||1,{maxDpr:1.5,maxPixels:profile.mobile?1000000:1700000});if(surface.canvas.width!==Math.round(w*d)||surface.canvas.height!==Math.round(h*d)||surface.dpr!==d){surface.canvas.width=Math.max(1,Math.round(w*d));surface.canvas.height=Math.max(1,Math.round(h*d));c.setTransform(d,0,0,d,0,0);}Object.assign(surface,{width:w,height:h,dpr:d});if(world.panel.w!==w||world.panel.h!==h)world.resize(w,h);return surface;};surface.resize();
  const toolbar=document.createElement('div');toolbar.className='crawl-mode';toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label','Creature guidance');
- for(const [mode,label,description]of [['wander','Wander','Creatures wander freely after you release them.'],['guide','Guide','Leave a destination for a creature after you release it.']]){const button=document.createElement('button');button.type='button';button.dataset.mode=mode;button.textContent=label;button.title=description;button.setAttribute('aria-pressed',String(mode==='wander'));toolbar.append(button);}shell.append(toolbar);
+ for(const [mode,label,description]of [['wander','Wander','Clear patrols and release creatures to wander.'],['guide','Guide','Tap three controls to loop a patrol. Drag from a creature to choose it for the first stop.']]){const button=document.createElement('button');button.type='button';button.dataset.mode=mode;button.textContent=label;button.title=description;button.setAttribute('aria-pressed',String(mode==='wander'));toolbar.append(button);}shell.append(toolbar);
  const contacts=new Map(),keyboard=new Set();let mode='wander',selected=null,lastTime=0,destroyed=false,playing=false,sequenceTick=0,lastArrival=-1,lastStatus='',keyboardPoint={x:.5,y:.5};
  const appearance=()=>({...definition.defaultAppearance,...api.state.appearance}),audioResponse=new CrawlAudioResponse();
  const patch=lane=>crawlVoice(lane,world.panel.controls,api.state.sound,api.quantize);
  const sourceId=pointer=>'crawl-touch-'+pointer;
  const creatureLane=id=>Math.abs(Number(String(id).match(/\d+$/)?.[0])||0)%4;
  function syncMode(){for(const button of toolbar.children)button.setAttribute('aria-pressed',String(button.dataset.mode===mode));}
- function setMode(next){if(next!=='wander'&&next!=='guide')return;mode=next;if(mode==='wander')for(const [pointer,guide]of world.guides)if(guide.persistent)world.releaseGuide(pointer,false);syncMode();api.save();}
- function audition(q,first=false){const voice=patch(q.lane),restart=first||voice.options.waveform!==q.waveform;q.waveform=voice.options.waveform;(restart?api.noteOn:api.noteUpdate)(q.source,voice.midi,voice.options);}
+ function setMode(next){if(next!=='wander'&&next!=='guide')return;if(next!==mode)releaseAll();world.mode=mode=next;syncMode();api.save();}
+ function audition(q,first=false){
+  const voice=patch(q.lane),restart=first||voice.options.waveform!==q.waveform;
+  q.waveform=voice.options.waveform;(restart?api.noteOn:api.noteUpdate)(q.source,voice.midi,voice.options);
+  const edge=first&&crawlTapHarmonic(q.lane,voice);
+  if(!edge)return;
+  const strike=()=>api.audio.pulse(q.source+'-third',edge.midi,edge.options,api.audio.now,edge.duration);
+  if(api.audio.context?.state==='running')strike();
+  else api.audio.start().then(ready=>{if(ready&&contacts.get(q.pointer)===q)strike();});
+ }
  function begin(pointer,x,y){
   surface.resize();const creatureId=world.setGuide(pointer,x,y);if(creatureId===null||creatureId===undefined)return false;
   const q={pointer,x,y,creatureId,lane:creatureLane(creatureId),source:sourceId(pointer),waveform:null};contacts.set(pointer,q);selected=creatureId;audition(q,true);return true;
@@ -96,7 +122,7 @@ export function mount(host,api){
  function end(pointer,cancelled=false){const q=contacts.get(pointer);if(!q)return;(cancelled?(api.noteCancel||api.noteOff):api.noteOff)(q.source);contacts.delete(pointer);world.releaseGuide(pointer,!cancelled&&mode==='guide');selected=[...contacts.values()].at(-1)?.creatureId??null;api.save();}
  const unbind=bindPointers(surface.canvas,{down:p=>begin(p.id,p.x,p.y),move:p=>move(p.id,p.x,p.y),up:p=>end(p.id),cancel:p=>end(p.id,true)});
  const onMode=e=>{const button=e.target.closest('[data-mode]');if(button)setMode(button.dataset.mode);};toolbar.addEventListener('click',onMode);
- function releaseAll(){for(const q of contacts.values())(api.noteCancel||api.noteOff)(q.source);contacts.clear();keyboard.clear();world.clearGuides();selected=null;}
+ function releaseAll(clear=true){for(const q of contacts.values()){(api.noteCancel||api.noteOff)(q.source);world.releaseGuide(q.pointer);}contacts.clear();keyboard.clear();if(clear)world.clearGuides();selected=null;}
  const onKeyDown=e=>{
   if(e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.key==='Escape'){e.preventDefault();releaseAll();api.save();return;}
@@ -115,7 +141,7 @@ export function mount(host,api){
    }
    // The new setting is heard on contact, even between clocked notes. Its
    // short articulation shares the same patch as the next sequence event.
-   if(playing&&action.lane>=0){const voice=patch(action.lane);api.audio.pulse('crawl-contact-'+action.creatureId,voice.midi,{...voice.options,velocity:voice.options.velocity*.65},api.audio.now,.07+voice.gate*.12);}
+   if(playing&&action.lane>=0){const note=crawlContactVoice(patch(action.lane),action.stop);api.audio.pulse('crawl-contact-'+action.creatureId,note.midi,note.options,api.audio.now,note.duration);}
   }
   api.save();
  }
@@ -130,11 +156,13 @@ export function mount(host,api){
    const status=`${world.creatures.length} AGENTS · ${mode==='guide'?'GUIDE':'WANDER'}`;if(status!==lastStatus){api.setStatus(status);lastStatus=status;}
   },
   onStep(step,when){if(!playing)return;const tick=sequenceTick++,controls=world.panel.controls,contact=controls.find(control=>control.key==='step'&&control.index===step%16);if(contact&&contact.value<.5)return;const cycle=Math.floor(tick/16),arrival=lastArrival!==cycle;lastArrival=cycle;
-   for(let lane=0;lane<4;lane++){const voice=patch(lane);if(!arrival&&tick%voice.division)continue;const interval=60/api.state.bpm/4*voice.division,duration=Math.max(.035,interval*voice.gate),accent=step%4===0?1:.82;api.audio.pulse('crawl-sequence-'+lane,voice.midi,{...voice.options,velocity:voice.options.velocity*accent},when,duration);}
+   // Bass, pluck, bell, then the slower receiver bloom. Only the bass
+   // anchors the first open contact if the previous bar ended in rests.
+   for(let lane=0;lane<4;lane++){const voice=patch(lane);if(!(arrival&&lane===0)&&(tick-entrances[lane])%voice.division)continue;const interval=60/api.state.bpm/4*voice.division,duration=Math.max(.035,interval*voice.gate),accent=step%4===0?1:.82;api.audio.pulse('crawl-sequence-'+lane,voice.midi,{...voice.options,velocity:voice.options.velocity*accent},when,duration);}
   },
-  setPlaying(value){value=Boolean(value);if(value&&!playing){sequenceTick=0;lastArrival=-1;}if(!value&&playing)releaseAll();playing=value;},
+  setPlaying(value){value=Boolean(value);if(value&&!playing){sequenceTick=0;lastArrival=-1;}if(!value&&playing)releaseAll(false);playing=value;},
   update(key,kind){if(kind==='performance')for(const q of contacts.values())audition(q);},
-  cancel(){releaseAll();audioResponse.reset();audioResponse.assign(world.creatures);},
+  cancel(){releaseAll(false);audioResponse.reset();audioResponse.assign(world.creatures);},
   getData(){return{...world.getData(),mode};},
   setData(data){releaseAll();audioResponse.reset();world.setData(data);audioResponse.assign(world.creatures);if(data?.mode==='wander'||data?.mode==='guide')mode=data.mode;syncMode();},
   destroy(){if(destroyed)return;destroyed=true;unbind();releaseAll();toolbar.removeEventListener('click',onMode);surface.canvas.removeEventListener('keydown',onKeyDown);surface.canvas.removeEventListener('keyup',onKeyUp);surface.canvas.removeEventListener('blur',onBlur);renderer.dispose();surface.destroy();shell.remove();}

@@ -358,7 +358,11 @@ async def run(base):
                 petal_flowers=await page.evaluate('Object.fromEntries(__rosesRenderer.petals.map(p=>[p.id,p.flower]))')
                 for rate,events in cycles.items():
                     petals_events=[e for e in events if e['id'].startswith('roses-seq-')]
-                    assert len(petals_events)==64//int(rate),(rate,events)
+                    # The reference waterline opens ten of the sixteen pods.
+                    # Each scheduled voice should have exactly one visual drop.
+                    rain_events=[e for e in events if e['id'].startswith('roses-rain-')]
+                    assert len(rain_events)==len(petals_events)==10*(4//int(rate)),(rate,events)
+                    assert all(abs(attack['when']-drop['when']-.38)<.001 for attack,drop in zip(rain_events,petals_events))
                     flowers={petal_flowers[e['id'].rsplit('-',1)[1]] for e in petals_events}
                     assert flowers==set(range(5)),(rate,flowers,petals_events)
                     assert all(e['duration']>0 for e in events)

@@ -1,8 +1,34 @@
 # DUO — instrument collection
 
-Twenty-two browser-local instruments developed from the supplied references and interaction feedback. Signal remains the default entry point, with its saved appearance, sound and camera settings intact. Open the grid icon in the footer to switch instruments. The selector is a flat list, including the reference instruments, two preserved experiments, MilkDrop, Receiver, Roses, Rotor, Vesicle and Crawl. Direct links use `collection.html#relay` (replace `relay` with an ID below).
+Twenty-three browser-local instruments developed from the supplied references and interaction feedback. Signal remains the default entry point, with its saved appearance, sound and camera settings intact. Open the grid icon in the footer to switch instruments. Roses / Rain appears at the end of the list. Original Roses keeps its existing link, session and appearance presets. Direct links use `collection.html#relay` (replace `relay` with an ID below).
 
 The app is served directly from the repository root. No build step, package installation or remote asset requests are required.
+
+## Play the eleven new studies
+
+Open [Cellular / Automata](collection.html?studies=1#cellular) or choose **Studies ↗** in the collection picker. The first eleven entries are live studies. Scroll down for the originals. Use the shared footer for Play, tempo, instrument selection, Sound and Appearance. Open **How to play** inside Sound for each instrument's gestures.
+
+| Study | Try this edit |
+| --- | --- |
+| [Cellular / Automata](collection.html?studies=1#cellular) | Paint through the red field, drag the hub, then lift a blue cell to retune the organ. Two fingers pan the wrapping field. |
+| [Vesicle](collection.html?studies=1#vesicle) | Lift a bubble to tune it. Sweep three in any order and tap the shell to hear the reply. Drag the window for current and bloom, or raise the jellyfish for echo. |
+| [Undercrypt](collection.html?studies=1#undercrypt) | Lift a gold rune, stamp it across the score and listen for the ghost four beats later. |
+| [Telemetry](collection.html?studies=1#telemetry) | Pull the pens apart to delay the second beat. Raise the bulb for pitch. |
+| [Receiver](collection.html?studies=1#receiver) | Slide the red light to a station. Drag each third of the lit trace vertically to change its three notes. |
+| [Phase Volume](collection.html?studies=1#phase-volume) | Bend the pearl and pull the amber diamond away to delay the octave. |
+| [Past / Future](collection.html?studies=1#granular) | Pin a window, pull it into the fold, then move the knot and edit the three rhythms. |
+| [Machine / Swarm](collection.html?studies=1#swarm) | Slide an ivory contact, tap a coil for a rest and play the flock. The two banks use the earlier sixteen-note saw phrase. Gust shapes the visual motion. |
+| [Grove](collection.html?studies=1#grove) | Carry an animal up to raise its pitch or across to shift the rhythm. Drag the sun into dusk. |
+| [Roses / Rain](collection.html?studies=1#roses-rain) | Raise the reservoir, retune a bud and change its glass tone by pulling a petal sideways. |
+| [Relay / Resonator](collection.html?studies=1#relay) | Sweep the curved steel reeds, pull a tip to retune it and tap a square on the rim to change the score. |
+
+Each study has its own session, looks and export identity. [Original Roses](collection.html?studies=1#roses) and [the earlier Roses / Rain](collection.html?studies=1#original-roses-rain) remain available. Signal has its own shell. Return from Signal through a collection instrument and choose **Studies ↗**.
+
+The [playable study brief](art-direction/PLAYABLE-STUDY.md) describes the design and review process. For an optional portable copy, make esbuild available to Node and run `node tools/build-studies.mjs` from the project root. Open `qa/studies/play/collection.html` and keep its companion `index.html` next to it for Signal. For integration checks, make playwright-core and Chrome available and run `node tests/studies.browser.mjs`. Set `CHROME` to override the Windows executable path.
+
+See the [performance guide](DUO-UPLIFT.md) for a gesture to try on each instrument. The illustrated picker supports arrow keys, Home, End, Enter and Escape. Signal offers a shortcut back to the last instrument you visited.
+
+[Open the studies on your phone](https://adam-vozzo.github.io/Test-lab/collection.html?studies=1#cellular). If a previous install opens the old Cellular view, pause playback and allow the update to finish. The offline cache includes all eleven playable studies. The separate [Vesicle lighting demo](art-direction/vesicle-study/index.html) runs outside the shared HUD.
 
 ## Collection
 
@@ -18,8 +44,8 @@ The app is served directly from the repository root. No build step, package inst
 | Etching / Machine · `hand` | Play the ambient 3D bead ring or chromatic keyboard. Drag the outer ring for detune/spread, and sequence prisms for pitch. Animated feeds connect the ring to the responsive machine form; large dials and gradient bars edit synthesis. |
 | Structural Score · `structure` | Edit the sequence truss over a wider pitch range, move waveform blocks on the perpendicular synthesis beam, strum string chords and tilt the reflective filter disc while positioning its crosshair. Sequence packets connect to the spectrum. |
 | Past / Future · `granular` | Three square-dot source windows cycle into distinct output chunks. Multitouch the elastic point cloud and satellite; shape and mix the real wavetable layer. Stable pitched grains, longer overlap and tone filtering produce a more coherent default texture. Import local audio or use the internal harmonic buffer. |
-| Timbre Terrain · `terrain` | Preserved contour-terrain instrument: play the coloured note map, blend spatial timbre regions, and orbit or pinch the terrain. |
-| Phase Volume · `phase-volume` | Preserved delayed phase-space volume, expanded to a single surface. Drag to change frequency ratio and modulation index; adjust sampling, depth, delay and viewing angles. |
+| Timbre Terrain · `terrain` | Play the coloured map, orbit the model or choose Paint route. Dwell on a pigment to lengthen a note, lift for a gap, then choose Done and Play. Study recalls the original path. |
+| Phase Volume · `phase-volume` | Drag to change frequency ratio and modulation index. A second finger or the diamond grip separates the planes and delays an octave above the lead. |
 | MilkDrop · `milkdrop` | Play scale notes across the full feedback field; touch height changes filter brightness and wavetable tone. Touches locally displace the visual flow. Select from 18 effects across eight geometries, or cycle and morph between them. |
 | Receiver · `receiver` | Play the phosphor field, drag signal markers to tune their pitch and brightness, or press Play to scan between them. Detuned sidebands, analogue drift and filtered noise shape a sustained receiver voice. |
 | Rotor · `rotor` | Layered circular circuitry with moving amber–pink–cyan grain. Play pitch sectors and three chord voicings; drag six parameter collars, shape FM in the core, adjust the feedback bridge, switch waveform/clock pads and edit sequence memory. |
@@ -29,8 +55,9 @@ The app is served directly from the repository root. No build step, package inst
 | Roses · `roses` | Touch individual 3D petals to play glass chimes. Drag empty space to orbit and pinch to zoom; Play sends rain onto petals over a sustained harmonic bed. Regrow sonifies stems, branches, leaves and blossoms; luminous roots invade the left-hand control network. |
 | Crawl · `crawl` | Guide inverse-kinematic creatures across a circuit panel, or let them wander. Only their physical contact operates the 56 controls; four synthesis lanes follow the changing circuit. |
 | Grove · `grove` | A voxel landscape whose wildlife plays the music. Carry animals, play the land, scatter lures, plant flowers and edit each animal’s traits. |
+| [Roses / Rain](collection.html#roses-rain) · `roses-rain` | Fill a single flower with rain and play its petals. This edition saves its own session, named looks and exports separately from Roses. |
 
-Each instrument has independent sound, visual settings and editable data, stored locally. Old `#carrier` links open Relay with new defaults; the previous Carrier settings remain untouched in storage. Sound and Appearance are independent draggable panels. Appearance groups controls by the object they affect, followed by shared Layout and Postprocessing sections. Left width and right width stay anchored to their outside edges; Gap sets minimum separation. If the requested widths exceed the available space they scale proportionally. In portrait, the surfaces stack and the same shares control their heights. Relay, Receiver, Crawl, Phase Volume and MilkDrop use one full-width surface.
+Each instrument has independent sound, visual settings and editable data, stored locally. Old `#carrier` links open Relay with new defaults; the previous Carrier settings remain untouched in storage. Sound and Appearance are independent draggable panels. Appearance groups controls by the object they affect, followed by shared Layout and Postprocessing sections. Left width and right width stay anchored to their outside edges; Gap sets minimum separation. If the requested widths exceed the available space they scale proportionally. In portrait, the surfaces stack and the same shares control their heights. Relay, Receiver, Crawl, Phase Volume, MilkDrop and Roses / Rain use one full-width surface.
 
 Postprocessing applies blur followed by monochrome soft-light grain. The grain preserves black and white while texturing midtones. Shared scene bloom has been removed, including from older imported settings. Roses retains its own petal bloom and Receiver its own phosphor halation, matching their references. The footer and floating settings stay sharp. Blur defaults to zero. Shared film grain defaults to zero except for Relay and Crawl. Receiver has separate CRT grain and scanline controls. Sliders support dragging after pressing anywhere on their track, including a second touch while playing. Hold the tempo readout to reveal its relative horizontal scrubber.
 
@@ -73,6 +100,12 @@ The day cycle arranges the music: finches wake at dawn, bees work through midday
 Touch the land to play it, or drag across it to strum the terrain. Drag an animal to carry it; it sounds while held, pitched by the ground beneath it. Lure scatters seed that draws hares and finches; Bloom plants a flower whose note comes from the height it grows at. Select an animal to edit its size, energy and voice. Orbit with two fingers, the right mouse button or Shift-drag; pinch or scroll to zoom. Autonomous sound requires Play; direct touches sound without it.
 
 Grove validation: `node --test tests/grove-world.test.mjs` covers terrain continuity, level-of-detail tiling, species roles by time of day, ground-pitched footfalls, traits, flowers, carrying, lures, populations, persistence and picking. `python3 tests/grove.browser.py` drives the real host: WebGL rendering, land touch audio, carrying, traits, Lure, Bloom, day and night ensembles, pause, orbit, zoom, save and restore, and the playable fallback without WebGL.
+
+## Roses / Rain
+
+Open [Roses / Rain](collection.html#roses-rain) and raise the waterline on the left. Press Play and follow one numbered bud. Each rain strike lowers the pitch until the fourth releases three descending notes and empties that bud. Drag Wind to reach different petals. Tap a beat to mute it, then play a bud and tap the empty beat to plant that bud in the sequence.
+
+The flower and its highlight mask are drawn once at each size and ink setting. Playback reuses those layers while the audio clock schedules the drops and spills. To return to the original bouquet and its saved score, select [Roses](collection.html#roses).
 
 ## Roses
 

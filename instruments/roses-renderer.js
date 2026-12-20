@@ -64,8 +64,14 @@ export class RosesRenderer{
  }
  preparePose(v,t,energy){
   const r=this.reveal,budStart=[4.9,4.4,3.55,5.2,5.6],openStart=[5.7,5.5,5.0,5.9,6.1];this.intro.stem=smooth(r/.286);for(let b=0;b<3;b++)this.intro.leaves[b]=smooth((r-(.51-b*.03))/.20);
+  // Enter with a playable leading rose. Regrow retains the full slow build.
+  if(v.opening)this.intro.stem=1;
   for(let f=0;f<ROSE_CENTRES.length;f++){const centre=ROSE_CENTRES[f],nod=this.flowerMotion[f].angle,idle=(v.idleMotion??.5)*this.intro.stem,swayX=idle*.026*Math.sin(t*.40+f*1.91),swayY=idle*.034*Math.sin(t*.31+f*2.37),ax=centre[4]+nod+swayX,ay=centre[5]+nod*.07*Math.sin(f*2.1)+swayY,baseAx=centre[4],baseAy=centre[5],pivot=-.39*centre[3]*(v.bloomScale??1),ca=Math.cos(ax),sa=Math.sin(ax),cb=Math.cos(ay),sb=Math.sin(ay),delta={x:Math.sin(f*1.7)*nod*.035+idle*Math.sin(t*.31+f)*.012,y:-Math.abs(nod)*.075,z:nod*.025+idle*Math.sin(t*.27+f*2.2)*.006};
    this.intro.branches[f]=f===2?smooth((r-2.6/10.5)/(1.1/10.5)):smooth((r-(3.1+f*.06)/10.5)/(2.05/10.5));this.intro.buds[f]=smooth((r-budStart[f]/10.5)/(1.15/10.5));this.intro.open[f]=smooth((r-openStart[f]/10.5)/(1-openStart[f]/10.5));
+   if(v.opening){
+    this.intro.branches[f]=this.intro.buds[f]=1;
+    this.intro.open[f]=f===0?1:.14+.86*smooth((r-(f-1)*.09)/.73);
+   }
    const by=-pivot*Math.sin(baseAx),bz=pivot*Math.cos(baseAx),base={x:centre[0]*(v.bouquetSpread??1)+bz*Math.sin(baseAy),y:centre[1]+by,z:centre[2]+bz*Math.cos(baseAy)},py=-pivot*sa,pz=pivot*ca;
    this.flowerPoses[f]={cx:base.x-pz*sb+delta.x,cy:base.y-py+delta.y,cz:base.z-pz*cb+delta.z,ca,sa,cb,sb,delta,growth:this.intro.buds[f],opening:this.intro.open[f],breath:1+(v.idleMotion??.5)*Math.sin(t*.65+f*2.2)*.003};
   }

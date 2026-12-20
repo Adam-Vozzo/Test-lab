@@ -137,6 +137,77 @@ export function celBubble(c,x,y,r,{alpha=1,tint='#ffffff',pop=0}={}){
  c.strokeStyle=rgba('#ffffff',alpha*.38);c.lineWidth=Math.max(.8,r*.05);c.beginPath();c.arc(x,y,r*.82,.25,1.15);c.stroke();
 }
 
+// Light gathers on a smaller, tauter patch of a high note's membrane.
+export function drawFilm(c,x,y,r,tension,alpha,accent=false){
+ if(r<2||alpha<.01)return;
+ c.save();c.translate(x,y);c.globalAlpha=alpha;
+ const rim=accent?'#ffe6ab':'#91f6ff';
+ const lens=c.createRadialGradient(0,0,r*.27,0,0,r);
+ lens.addColorStop(0,accent?'rgba(67,47,48,.86)':'rgba(4,30,55,.72)');
+ lens.addColorStop(.72,accent?'rgba(235,127,68,.65)':'rgba(35,168,186,.35)');
+ lens.addColorStop(1,rgba(rim,.6));
+ c.beginPath();c.arc(0,0,r,0,TAU);c.fillStyle=lens;c.fill();
+ c.lineWidth=Math.max(1,r*.045);c.strokeStyle=rim;c.stroke();
+ c.lineCap='round';c.strokeStyle='#ffffff';
+ c.lineWidth=Math.max(1.2,r*(.07+tension*.1));
+ c.beginPath();c.arc(0,0,r*.81,3.48,5.01-tension*.65);c.stroke();
+ c.beginPath();c.arc(r*.32,-r*.71,Math.max(.9,r*.065),0,TAU);c.fillStyle='#ffffff';c.fill();
+ c.beginPath();c.arc(0,0,r*.91,.35,1.82);c.lineWidth=Math.max(1,r*.07);
+ c.strokeStyle=accent?'#fff3d7':'#c5baff';c.stroke();
+ c.restore();
+}
+
+/** The three notes held in the current share a gently bowed strand of light. */
+export function drawCurrentNotes(c,slots,next,look,noteName){
+ const [a,b,d]=slots,span=b.x-a.x;
+ c.save();
+ const fog=c.createRadialGradient(b.x,b.y,0,b.x,b.y,span*2.35);
+ fog.addColorStop(0,rgba(look.seaDeep,.82));fog.addColorStop(.65,rgba(look.seaDeep,.53));fog.addColorStop(1,rgba(look.seaDeep,0));
+ c.save();c.translate(b.x,b.y);c.scale(1,.57);c.translate(-b.x,-b.y);
+ c.fillStyle=fog;c.fillRect(b.x-span*2.4,b.y-span*2.4,span*4.8,span*4.8);c.restore();
+ c.lineCap='round';
+ for(const offset of [-2,2]){
+  c.beginPath();c.moveTo(a.x-span*.78,a.y+offset);
+  c.bezierCurveTo(a.x,a.y+offset*3,b.x-span*.72,b.y+offset,b.x,b.y+offset);
+  c.bezierCurveTo(d.x,b.y+offset,d.x,d.y+offset*3,d.x+span*.6,d.y+offset);
+  c.strokeStyle=rgba('#baffff',look.bubbleOpacity*(offset<0?.72:.27));c.lineWidth=offset<0?1.25:1;c.stroke();
+ }
+ for(const s of slots){
+  const {x,y,r,active=0}=s;
+  const light=c.createRadialGradient(x,y,r*.7,x,y,r*2.05);
+  light.addColorStop(0,rgba(active?'#ffcc79':'#5beaff',.48+active*.5));light.addColorStop(1,'rgba(0,160,255,0)');
+  c.fillStyle=light;c.globalAlpha=look.bubbleOpacity;c.fillRect(x-r*2.1,y-r*2.1,r*4.2,r*4.2);
+  drawFilm(c,x,y,r,s.tension,look.bubbleOpacity,active>.12);
+  if(s.i===next){
+   c.fillStyle='#ffe9b2';c.beginPath();c.arc(x,y+r+6,2.3,0,TAU);c.fill();
+  }
+  const name=noteName(s.midi),size=clamp(r*(name.length>2?.56:.72),8,13);
+  c.globalAlpha=look.guideContrast;c.font='bold '+size+'px Consolas,monospace';c.textAlign='center';c.textBaseline='middle';
+  c.strokeStyle='rgba(0,22,35,.75)';c.lineWidth=2.5;c.strokeText(name,x,y+1);c.fillStyle='#fff';c.fillText(name,x,y+1);
+ }
+ c.restore();
+}
+
+export function drawPop(c,{x,y,r,energy},background){
+ c.save();c.translate(x,y);
+ // Sample the painted architecture through a narrow magnifying annulus.
+ if(background){
+  c.save();c.beginPath();c.arc(0,0,r+4,0,TAU);c.arc(0,0,Math.max(0,r-6),0,TAU,true);c.clip('evenodd');
+  c.globalAlpha=energy;const k=1+6/Math.max(8,r);
+  c.drawImage(background,-x*k,-y*k,c.canvas.clientWidth*k,c.canvas.clientHeight*k);c.restore();
+ }
+ c.lineCap='round';
+ for(const [size,width,colour,alpha] of [[1,5,'#6defff',.27],[1,1.5,'#efffff',.87],[.82,1,'#ffdda9',.7]]){
+  c.beginPath();c.arc(0,0,r*size,0,TAU);c.lineWidth=width;c.strokeStyle=rgba(colour,alpha*energy);c.stroke();
+ }
+ c.fillStyle=rgba('#fff4cc',energy);
+ for(let i=0;i<9;i++){
+  const angle=i*2.4,d=r*(1.04+.14*Math.sin(i*13));
+  c.beginPath();c.arc(Math.cos(angle)*d,Math.sin(angle)*d,1.2+i%3*.48,0,TAU);c.fill();
+ }
+ c.restore();
+}
+
 function ribbon(c,points,widthAt){
  // Fill a tapered band around a centre line.
  const leftSide=[],rightSide=[];

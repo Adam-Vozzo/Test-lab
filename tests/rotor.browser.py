@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Production Rotor touch/audio/layout and saved-memory smoke checks."""
-import asyncio, functools, importlib.util, json, shutil, threading
+import asyncio, functools, importlib.util, json, math, shutil, threading
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
 from playwright.async_api import async_playwright
@@ -31,11 +31,22 @@ async def run(base):
   d=l['spectrum'];point={'x':l['offset']['x']+d['x']+d['r']*.45,'y':l['offset']['y']+d['y']-d['r']*.4}
   await touch('touchStart',[point]);await page.wait_for_timeout(200);sound=await page.evaluate('__rotorHost.state.sound');assert sound['cutoff']>4000 and sound['index']>2,sound;await touch('touchEnd',[]);report['timbreXY']=True
   # Every named annular control owns its gesture until release, even across bands.
-  control_cases=[('pitch','gate',.56,0,'gate',1.2),('pitch','detune',.85,.7,'detune',14),('spectrum','ratio',.5,-.7,'ratio',4),('spectrum','resonance',-.5,.7,'resonance',1),('spectrum','echo',.6,-.95,'echo',.28),('spectrum','release',.6,.95,'release',2.8)]
+  control_cases=[('pitch','gate',.62,.23),('pitch','detune',1.11,3),('spectrum','ratio',.85,-.65),('spectrum','resonance',.85,1.6),('spectrum','echo',1.12,-.58),('spectrum','release',1.12,.22)]
   report['annularControls']={}
-  for disc,kind,x,y,key,minimum in control_cases:
-   d=l[disc];point={'x':l['offset']['x']+d['x']+d['r']*x,'y':l['offset']['y']+d['y']+d['r']*y}
-   await touch('touchStart',[point]);await page.wait_for_timeout(70);value=await page.evaluate('__rotorHost.state.sound.'+key);assert value>minimum,(kind,value);await touch('touchEnd',[]);report['annularControls'][kind]=value
+  for disc,key,radius,angle in control_cases:
+   d=l[disc]
+   def at(a):
+    return {'x':l['offset']['x']+d['x']+d['r']*radius*math.cos(a),'y':l['offset']['y']+d['y']+d['r']*radius*math.sin(a)}
+   param='__rotorHost.state.sound.'+key
+   initial=await page.evaluate(param)
+   await touch('touchStart',[at(angle)])
+   assert await page.evaluate(param)==initial,(key,initial)
+   await touch('touchMove',[at(angle+.39)])
+   changed=await page.evaluate(param)
+   assert changed>initial,(key,initial,changed)
+   await touch('touchMove',[at(angle)])
+   assert abs(await page.evaluate(param)-initial)<.001,(key,initial)
+   await touch('touchEnd',[]);report['annularControls'][key]=[initial,changed]
   # The three core cells produce distinct suspended, triad and seventh voicings.
   d=l['pitch'];chords=[]
   for y in [-.16,0,.16]:

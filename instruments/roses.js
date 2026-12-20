@@ -9,8 +9,8 @@ export const definition={
  defaultSound:{waveform:'roses',roseBody:.32,roseGlass:.72,roseDecay:.56,roseWidth:.18,roseMotion:.22,attack:.02,decay:.35,sustain:.72,release:1.6,gain:.72,cutoff:12000,resonance:.5,echo:.2,delayTime:.39,feedback:.28,glide:.06,detune:0,pan:0,gate:.55,scanRate:'2',bedLevel:.24,rainDensity:.7,rainWind:.25,growthVoice:.65},
  defaultAppearance:{flowerFraming:1.75,growthDensity:1.1,growthMotion:.65,pixelScale:2,mossColour:'#68ae90',bioGlow:.9,corrosion:.6,petalColour:'#d82c75',leafColour:'#82aa8e',petalWidth:1.25,petalCurl:.55,petalLayers:5,bloomScale:1.1,bouquetSpread:1.05,leafSize:.9,glyphStyle:'ascii',glyphDensity:1.4,glyphSize:1.45,exposure:1.1,wireContrast:.4,lineWeight:.5,glow:.85,glowRadius:.6,saturation:1.3,highlightGain:1.25,sceneScale:1.15,revealDuration:6,idleMotion:1.5,idleRotation:.035,motionRate:.8,response:.2,spray:1,readoutContrast:.88,readoutSize:1},
  soundControls:[
-  range('rainDensity','Rainfall',0,1,.01,'Ecology','Density of falling rain and extra petal strikes during playback. Zero silences rainfall.'),
-  range('rainWind','Rain direction',-.8,.8,.01,'Ecology','Horizontal drift of falling droplets.'),
+  range('rainDensity','Rainfall',0,1,.01,'Ecology','Raise the water from isolated drops through clustered showers to paired strikes. Zero silences rainfall.'),
+  range('rainWind','Rain direction',-.8,.8,.01,'Ecology','Blow the rain across each flower to reach lower or higher petals.'),
   range('growthVoice','Growth voice',0,1,.01,'Ecology','Level of the stem, branch, leaf and opening-bloom tones during growth. Regrow repeats the lifecycle.'),
   range('roseBody','Body level',0,1,.01,'Rose voice','Level of the warm sustained fundamental beneath each petal chime.'),
   range('roseGlass','Glass level',0,1,.01,'Rose voice','Level of the three high, inharmonic partials struck by each petal.'),
@@ -70,28 +70,83 @@ export const definition={
 export const rosePetalDegree=(petal,flower=0)=>petal>=220?2+(petal-220)%5:7+flower*2+(petal%3);
 const ZOOM_MIN=.65,ZOOM_MAX=3.2;
 
+// The waterline uncovers a syncopated 16-seed phrase. Each flower's outer
+// whorl always has six petals, even when the inner layers are edited.
+const WATERLINE=[0,.89,.38,.52,.26,.81,.63,.12,.44,.96,.56,.73,.20,.35,.78,.92];
+const ACCENT=[1,.32,.54,.34,.86,.25,.45,.92,.4,.28,.72,.45,1,.53,.41,.26];
+const DYADS=[0,4,7,10,12];
+export const RAIN_FALL=.38;
+const rainPetal=(flower,tone,side)=>flower*40+((tone-flower%3+3)%3)+side*3;
+const blownTone=(wind,calm)=>wind<-.32?0:wind>.32?2:calm;
+export function rainScore(cursor,flower,sound){
+ const i=cursor%16,density=clamp(sound.rainDensity);
+ if(flower<0||flower>4||density<=0||density<WATERLINE[i])return [];
+ const wind=clamp(sound.rainWind,-.8,.8),turn=Math.floor(cursor/16)%2;
+ const pitch=blownTone(wind,turn&&i%3===1?2:i%4===3?1:0);
+ const pair=DYADS.indexOf(i),double=pair>=0&&density>=.82+.035*pair;
+ const hit=(tone,side,accent)=>{
+  const petal=rainPetal(flower,tone,side);
+  const weight=accent*(.55+.45*density);
+  return {petal,velocity:(.36+.53*weight)*(double?.84:1),
+   pan:(flower/4-.5)*.84+wind*.28+(side-.5)*.14,
+   attack:.003+.011*(1-weight),roseBody:clamp(sound.roseBody*(1.75-.55*weight)),
+   roseGlass:sound.roseGlass*(.44+.56*weight),roseDecay:sound.roseDecay*(.62+.38*weight),
+   release:sound.release*(.36+.46*weight)};
+ };
+ const side=(i+turn)%2,notes=[hit(pitch,side,ACCENT[i])];
+ if(double)notes.push(hit(pitch===2?0:2,1-side,.62*ACCENT[i]));
+ return notes;
+}
+
 export function mount(host,api){
  const garden=createRoseGarden(host,api,playFlower,regrow);
- const surface=createSurface(garden.flower,{label:'Roses. Touch individual petals for chimes; leaves and stems play lower notes. Drag between petals to play different notes. Drag empty space to orbit; pinch anywhere or use the mouse wheel to zoom. Shift-drag to pan a close view.'}),c=surface.ctx,profile=signalRenderProfile(),gate=createFrameGate(profile.mobile?60:90),renderer=new RosesRenderer(surface.canvas,{mobile:profile.mobile});
+ const surface=createSurface(garden.flower,{desynchronized:false,label:'Roses. Touch individual petals for chimes. Leaves and stems play lower notes. Drag between petals to play different notes. Drag empty space to orbit. Pinch anywhere or use the mouse wheel to zoom. Shift-drag to pan a close view.'}),c=surface.ctx,profile=signalRenderProfile(),gate=createFrameGate(profile.mobile?60:90),renderer=new RosesRenderer(surface.canvas,{mobile:profile.mobile});
  surface.resize=()=>{const r=surface.canvas.getBoundingClientRect(),w=Math.max(1,r.width),h=Math.max(1,r.height),d=renderPixelRatio(w,h,window.devicePixelRatio||1,{maxDpr:1.5,maxPixels:profile.mobile?1000000:1700000});if(surface.canvas.width!==Math.round(w*d)||surface.canvas.height!==Math.round(h*d)||surface.dpr!==d){surface.canvas.width=Math.max(1,Math.round(w*d));surface.canvas.height=Math.max(1,Math.round(h*d));c.setTransform(d,0,0,d,0,0);}Object.assign(surface,{width:w,height:h,dpr:d});renderer.resize(w,h,d);return surface;};surface.resize();
- const contacts=new Map(),provenance=new Map(),seenOnsets=new Set(),energy=new Float32Array(256);let growthIndex=0,growthAudible=false,rainSerial=0;let camera={yaw:.19433333333333686,pitch:6.55833333333334,zoom:.7590744829719918,offsetX:0,offsetY:0},time=0,startTime=null,lastTime=0,scanCursor=0,barCount=0,transport=false,destroyed=false,lastNote=api.quantize(9),lastStatus='',pinch=null,focus=null,cursor=null,revealProgress=0,idleYaw=0,idleSpeed=0,lastInteraction=-Infinity;
+ const contacts=new Map(),provenance=new Map(),seenOnsets=new Set(),energy=new Float32Array(256);let growthIndex=0,growthAudible=false,rainSerial=0,opening=true;let camera={yaw:.19433333333333686,pitch:6.55833333333334,zoom:.7590744829719918,offsetX:0,offsetY:0},time=0,startTime=null,lastTime=0,scanCursor=0,barCount=0,transport=false,destroyed=false,lastNote=api.quantize(9),lastStatus='',pinch=null,focus=null,cursor=null,revealProgress=0,idleYaw=0,idleSpeed=0,lastInteraction=-Infinity;
  const appearance=()=>({...definition.defaultAppearance,...api.state.appearance});
  const sourceId=(pointer,petal)=>'roses-touch-'+pointer+'-'+petal;
- function playFlower(flower,id,on,cancel=false){
+ function playFlower(flower,id,on,cancel=false,rainAction=null){
   if(!on){(cancel?api.noteCancel:api.noteOff)(id);return;}
+  if(rainAction){
+   const {rainWind,rainDensity}=api.state.sound;
+   const petal=rainPetal(flower,blownTone(rainWind,1),0);
+   const play=rainAction==='move'?api.noteUpdate:api.noteOn;
+   provenance.set(id,{petal,flower});
+   lastNote=api.quantize(rosePetalDegree(petal,flower));
+   play(id,lastNote,{velocity:.32+.4*rainDensity,pan:rainWind*.68});
+   return;
+  }
   const candidates=renderer.petals.filter(p=>p.flower===flower),petal=candidates.filter(p=>p.id%3===0)[Math.floor(candidates.length/6)]||candidates[0];if(!petal)return;
   growthAudible=true;provenance.set(id,{petal:petal.id,flower});lastNote=api.quantize(rosePetalDegree(petal.id,flower));focus={id:petal.id,time};energy[petal.id]=.9;api.noteOn(id,lastNote,{velocity:.7,pan:(flower/4-.5)*.7});
  }
  function regrow(){
-  api.audio.start();startTime=time;revealProgress=0;growthIndex=0;growthAudible=true;garden.clearRain();
+  api.audio.start();opening=false;startTime=time;revealProgress=0;growthIndex=0;growthAudible=true;
  }
  const growthEvents=[{at:.08,id:244,degree:-5,body:.95},{at:.22,id:244,degree:-2,body:.8},{at:.34,id:247,degree:2,body:.7},{at:.41,id:245,degree:4,body:.6},{at:.49,id:250,degree:5,body:.5},{at:.55,id:251,degree:7,body:.45},{at:.64,flower:2,degree:9},{at:.72,flower:1,degree:11},{at:.79,flower:0,degree:12},{at:.86,flower:3,degree:14},{at:.94,flower:4,degree:16}];
- function rainImpact(petal,velocity){
-  const item=renderer.petalsById.get(petal);if(!item)return;const id='roses-rain-'+(++rainSerial),midi=api.quantize(rosePetalDegree(petal,item.flower));
-  provenance.set(id,{petal,flower:item.flower});api.audio.pulse(id,midi,{...api.state.sound,attack:.003,velocity,pan:(item.flower/4-.5)*.8},api.audio.now,60/api.state.bpm/4*(Number(api.state.sound.scanRate)||2)*api.state.sound.gate);focus={id:petal,time};energy[petal]=1;renderer.strike(petal,time,.55);
+ function sequenceStep(step,when){
+  const {sound,bpm}=api.state,interval=Number(sound.scanRate)||2;
+  if(step%interval)return;
+  const beat=60/bpm,cursor=scanCursor++,seed=cursor%16,flower=garden.pattern[seed];
+  // Schedule audio now, inside the transport callback. Frames only display
+  // the flight and impact, and Pause can still withdraw in-flight notes.
+  const impact=when+RAIN_FALL,notes=rainScore(cursor,flower,sound);
+  let hit=false;
+  for(const {petal,...strike} of notes){
+   const id='roses-rain-'+(++rainSerial),midi=api.quantize(rosePetalDegree(petal,flower));
+   const voice=api.audio.pulse(id,midi,{...sound,...strike},impact,beat/4*interval*sound.gate);
+   if(!voice)continue;
+   hit=true;
+   provenance.set(id,{petal,flower,seed,impact,velocity:strike.velocity});
+   garden.queueRain(petal,when,strike.velocity,impact,seed,flower,sound.rainWind);
+  }
+  garden.scheduleStep(seed,impact,hit,when);
+  if(step===0){
+   const chord=[[0,4,6],[-2,2,5],[-4,0,4]][Math.floor(barCount++/2)%3];
+   if(sound.bedLevel>0)for(const degree of chord)api.audio.pulse('roses-bed-'+degree,api.quantize(degree),{...sound,roseLayer:1,roseBody:.9,attack:.65,release:1.4,gain:sound.bedLevel,velocity:.75},when,beat*3.5);
+  }
  }
  function growthSound(){
-  if(api.reducedMotion){growthIndex=growthEvents.length;return;}
+  if(opening||api.reducedMotion){growthIndex=growthEvents.length;return;}
   while(growthIndex<growthEvents.length&&revealProgress>=growthEvents[growthIndex].at){
    const event=growthEvents[growthIndex++];if(!growthAudible||api.state.sound.growthVoice<=0||api.audio.context?.state!=='running')continue;
    const petal=event.id??renderer.petals.find(p=>p.flower===event.flower)?.id;if(petal===undefined)continue;
@@ -142,36 +197,74 @@ export function mount(host,api){
  const hover=e=>{if(e.pointerType==='touch'||contacts.has(e.pointerId))return;const r=surface.canvas.getBoundingClientRect();cursor={x:e.clientX-r.left,y:e.clientY-r.top,time};};surface.canvas.addEventListener('pointermove',hover,{passive:true});
  function drawAnnotations(v,snap){if(!v.readoutContrast)return;const size=(surface.height<400?9.5:12)*v.readoutSize,pad=surface.height<400?12:20,opacity=v.readoutContrast*.8;
   // The reference begins with a calibrated stem before its branches unfold.
-  if(renderer.reveal<.43&&renderer.intro){const fade=clamp((.43-renderer.reveal)/.1);for(let n=0;n<=10;n++){const y=-2.02+n*.357;if(n/10>renderer.intro.stem)continue;const p=renderer.transform(0,y,0);label(c,(n/10).toFixed(2),p.x+8,p.y,rgba('#82aa8e',opacity*fade*.75),size*.78);}}
-  if(renderer.reveal>.72){const fade=clamp((renderer.reveal-.72)/.28);label(c,'ROSA / '+String(renderer.petals.length).padStart(3,'0'),pad,surface.height-pad-11,rgba('#c4c9bd',opacity*fade),size);label(c,api.noteName(lastNote)+'  '+(440*Math.pow(2,(lastNote-69)/12)).toFixed(1)+' HZ',pad,surface.height-pad,rgba('#c4c9bd',opacity*fade),size);label(c,'AZ '+((renderer.camera.yaw*180/Math.PI)%360).toFixed(1)+'° / '+camera.zoom.toFixed(2)+'×',surface.width-pad,surface.height-pad,rgba('#c4c9bd',opacity*fade),size,'right');}
-  const active=snap.voices.filter(q=>q.level>.015&&provenance.has(q.id)).sort((a,b)=>b.started-a.started),selected=active.length?provenance.get(active[0].id).petal:focus?.id;
-  if(active.length)focus={id:selected,time};
-  const strength=focus?clamp(1-(time-focus.time)/1.5):0,p=renderer.projectInteraction?.(selected)||renderer.projectPetal(selected);
-  if(p?.visible&&strength>0&&p.x>pad&&p.x<surface.width-pad&&p.y>pad&&p.y<surface.height-45){
-   const text='#'+String(selected).padStart(3,'0')+' / '+api.noteName(api.quantize(rosePetalDegree(selected,p.flower))),width=Math.max(text.length,12)*size*.63,side=p.x<surface.width*.5?1:-1,x=clamp(p.x+side*70,pad+(side<0?width:0),surface.width-pad-(side>0?width:0)),y=clamp(p.y-45,24,surface.height-65),col=rgba('#c4c9bd',opacity*strength);
-   c.save();c.setLineDash([1,4]);line(c,[[p.x,p.y],[x,y]],col,.7);c.restore();label(c,text,x,y-7,col,size,side>0?'left':'right');label(c,'A '+clamp(energy[selected]||0).toFixed(2)+' / θ '+((p.bend||0)*180/Math.PI).toFixed(1)+'°',x,y+size*.85,col,size*.88,side>0?'left':'right');
+  if(!opening&&renderer.reveal<.43&&renderer.intro){const fade=clamp((.43-renderer.reveal)/.1);for(let n=0;n<=10;n++){const y=-2.02+n*.357;if(n/10>renderer.intro.stem)continue;const p=renderer.transform(0,y,0);label(c,(n/10).toFixed(2),p.x+8,p.y,rgba('#82aa8e',opacity*fade*.75),size*.78);}}
+  const active=snap.voices.filter(q=>q.level>.015&&provenance.has(q.id)).sort((a,b)=>b.started-a.started);
+  if(active.length){
+   const voice=active[0],source=provenance.get(voice.id);
+   focus={id:source.petal,seed:source.seed,midi:voice.midi,time};
   }
+  const selected=focus?.id,strength=focus?clamp(1-(time-focus.time)/1.5):0;
+  const p=renderer.projectInteraction(selected),foot=surface.height-pad-24,left=pad+18;
+  c.save();c.shadowBlur=4;c.shadowColor='#000';
+  if(opening||renderer.reveal>.72){
+   const fade=opening?1:clamp((renderer.reveal-.72)/.28),dim=rgba('#b2c7bc',opacity*fade*.85);
+   const midi=focus?.midi??lastNote;
+   const status=focus?.seed!==undefined&&strength>0?'SEED '+String(focus.seed+1).padStart(2,'0')+' / '+api.noteName(midi):
+     focus||transport?api.noteName(midi)+'  '+(440*Math.pow(2,(midi-69)/12)).toFixed(1)+' HZ':'TOUCH A PETAL';
+   label(c,status,left,foot,rgba('#e9fff0',opacity*fade),size);
+   label(c,'ROSA / '+String(renderer.petals.length).padStart(3,'0'),left,foot-size*1.3,dim,size);
+   label(c,'AZ '+((renderer.camera.yaw*180/Math.PI)%360).toFixed(1)+'° / '+camera.zoom.toFixed(2)+'×',surface.width-left,foot,dim,size,'right');
+  }
+  if(p?.visible&&strength>0&&p.x>pad&&p.x<surface.width-pad&&p.y>pad&&p.y<surface.height-45){
+   const col=rgba('#d9e4dc',opacity*strength);
+   if(focus.seed===undefined){
+    const text='#'+String(selected).padStart(3,'0')+' / '+api.noteName(focus.midi??lastNote);
+    const x=p.x<surface.width*.5?surface.width-left:left,y=surface.height*.73,right=x>left;
+    c.save();c.setLineDash([1,4]);line(c,[[p.x,p.y],[x,y]],col,.7);c.restore();
+    label(c,text,x,y-7,col,size,right?'right':'left');
+    label(c,'A '+clamp(energy[selected]||0).toFixed(2)+' / θ '+((p.bend||0)*180/Math.PI).toFixed(1)+'°',x,y+size*.85,col,size*.88,right?'right':'left');
+   }
+  }
+  c.restore();
   if(cursor){const fade=contacts.size?1:clamp(1-(time-cursor.time)/1.5);if(fade){const r=clamp(Math.min(surface.width,surface.height)*.035,10,28),len=r*.3;c.beginPath();for(const x of[-1,1])for(const y of[-1,1]){const px=cursor.x+x*r,py=cursor.y+y*r;c.moveTo(px-x*len,py);c.lineTo(px,py);c.lineTo(px,py-y*len);}c.strokeStyle=rgba('#dbe1d3',opacity*fade*.7);c.lineWidth=.85;c.stroke();}}
  }
 
  return{
-  frame(t,dt){if(destroyed||!gate.due(t*1000))return;time=t;if(startTime===null){startTime=t;growthAudible=api.audio.context?.state==='running';}dt=Math.min(.1,lastTime?t-lastTime:dt);lastTime=t;const v=appearance(),snap=api.audio.snapshot();garden.frame(v,t,snap);surface.resize();
+  frame(t,dt){if(destroyed||!gate.due(t*1000))return;time=t;if(startTime===null)startTime=t;dt=Math.min(.1,lastTime?t-lastTime:dt);lastTime=t;const v=appearance(),snap=api.audio.snapshot();garden.frame(v,t,snap,provenance);surface.resize();
    for(let i=0;i<energy.length;i++)energy[i]*=Math.exp(-dt*3.2);
-   const audible=new Set();for(const voice of snap.voices){const p=provenance.get(voice.id),onset=voice.id+':'+voice.started;audible.add(onset);if(p){energy[p.petal]=Math.max(energy[p.petal],clamp(voice.level*2));if(!seenOnsets.has(onset)&&voice.level>.002){if(!api.reducedMotion)renderer.strike(p.petal,time,.75);emit(p.petal);seenOnsets.add(onset);}}}for(const onset of seenOnsets)if(!audible.has(onset))seenOnsets.delete(onset);
+   const audible=new Set();
+   for(const voice of snap.voices){
+    const p=provenance.get(voice.id),onset=voice.id+':'+voice.started;audible.add(onset);
+    if(!p)continue;
+    energy[p.petal]=Math.max(energy[p.petal],clamp(voice.level*2));
+    if(!seenOnsets.has(onset)&&voice.level>.002){
+     const strength=p.velocity??.75;
+     if(!api.reducedMotion)renderer.strike(p.petal,time,strength);
+     emit(p.petal,strength);seenOnsets.add(onset);
+    }
+   }
+   for(const onset of seenOnsets)if(!audible.has(onset))seenOnsets.delete(onset);
    revealProgress=Math.max(revealProgress,api.reducedMotion||v.revealDuration<=0?1:clamp((t-startTime)/v.revealDuration));
    // Keep automatic rotation out of the saved camera. The renderer receives
    // one shared pose for surfaces, hit testing, annotations and loose glyphs.
    if(api.reducedMotion){anchorView();}
    else if(contacts.size||t-lastInteraction<2||revealProgress<1){idleSpeed=0;}
    else{const target=(v.idleRotation??.035)*(v.motionRate??1);idleSpeed+=(target-idleSpeed)*(1-Math.exp(-dt*1.4));idleYaw+=idleSpeed*dt;}
-   renderer.draw({...v,sceneScale:v.sceneScale*v.flowerFraming},t,{...camera,yaw:camera.yaw+idleYaw},energy,revealProgress,api.reducedMotion);
-   growthSound();garden.drawRain(v,t,snap,renderer.projectedPetals,rainImpact);
+   renderer.draw({...v,opening,sceneScale:v.sceneScale*v.flowerFraming},t,{...camera,yaw:camera.yaw+idleYaw},energy,revealProgress,api.reducedMotion);
+   growthSound();garden.drawRain(snap,renderer.projectedPetals);
    for(const q of contacts.values())if(q.kind==='petal'&&t-(q.lastShed??0)>.32){emit(q.petal,.35);q.lastShed=t;}
    drawAnnotations(v,snap);const latest=snap.voices.filter(q=>q.level>.01).sort((a,b)=>b.started-a.started)[0];if(latest)lastNote=latest.midi;const status=api.noteName(lastNote)+' · '+snap.voices.filter(q=>q.gate).length+' voices';if(lastStatus!==status){api.setStatus(status);lastStatus=status;}
-   for(const id of provenance.keys())if(!snap.voices.some(q=>q.id===id)&&!api.audio.sources?.has(id)&&![...contacts.values()].some(q=>q.source===id))provenance.delete(id);
+   for(const [id,p] of provenance)if(!(p.impact>=snap.time)&&!snap.voices.some(q=>q.id===id)&&!api.audio.sources?.has(id)&&![...contacts.values()].some(q=>q.source===id))provenance.delete(id);
   },
-  onStep(step,when){const interval=Number(api.state.sound.scanRate)||2;if(step%interval)return;const sequenceIndex=scanCursor++%16,index=garden.pattern[sequenceIndex];garden.scheduleStep(sequenceIndex,when);if(index<0)return;const candidates=renderer.petals.filter(p=>p.flower===index),entry=candidates[(scanCursor*3)%Math.max(1,candidates.length)];if(!entry)return;const petal=entry.id;if(api.state.sound.rainDensity>0){garden.queueRain(petal,when,.45+api.state.sound.rainDensity*.25);if(api.state.sound.rainDensity>.75){const extra=candidates[(scanCursor*7+3)%candidates.length];garden.queueRain(extra.id,when+.18,.38);}}if(step===0){const chord=[[3,5,7],[1,5,8],[0,4,7,10]][Math.floor(barCount++/2)%3];if(api.state.sound.bedLevel>0)for(const degree of chord)api.audio.pulse('roses-bed-'+degree,api.quantize(degree),{...api.state.sound,roseLayer:1,roseBody:.9,attack:.8,release:2,gain:api.state.sound.bedLevel,velocity:.65},when,60/api.state.bpm*3.5);}},
-  setPlaying(playing){if(playing&&!transport){scanCursor=0;barCount=0;}transport=playing;if(!playing)garden.clearRain();else if(revealProgress<1)growthAudible=true;},
+  onStep:sequenceStep,
+  setPlaying(playing){
+   if(playing&&!transport){scanCursor=0;barCount=0;}
+   transport=playing;
+   if(!playing){
+    garden.clearRain();
+    for(const [id,p] of provenance)if(p.impact>=api.audio.now)provenance.delete(id);
+   }
+  },
   update(){},cancel(){growthAudible=false;garden.cancel();for(const q of contacts.values())if(q.source)(api.noteCancel||api.noteOff)(q.source);for(const id of provenance.keys())(api.noteCancel||api.noteOff)(id);contacts.clear();pinch=null;},
   getData(){return{camera:{...camera},pattern: garden.pattern.slice()};},setData(data){garden.setPattern(data?.pattern);if(data?.camera){idleYaw=0;idleSpeed=0;lastInteraction=time;const p=data.camera;if(Number.isFinite(p.yaw))camera.yaw=p.yaw;if(Number.isFinite(p.pitch))camera.pitch=p.pitch;if(Number.isFinite(p.zoom))camera.zoom=clamp(p.zoom,ZOOM_MIN,ZOOM_MAX);camera.offsetX=Number.isFinite(p.offsetX)?p.offsetX:0;camera.offsetY=Number.isFinite(p.offsetY)?p.offsetY:0;constrainView();}},
   destroy(){destroyed=true;garden.destroy();unbind();surface.canvas.removeEventListener('wheel',wheel);surface.canvas.removeEventListener('pointermove',hover);for(const id of provenance.keys())(api.noteCancel||api.noteOff)(id);renderer.dispose();surface.destroy();}

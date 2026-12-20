@@ -62,6 +62,10 @@ export class VesicleWorld {
   this.eggLight=new THREE.PointLight('#8fe9ff',5,13,1.5);this.group.add(this.eggLight);
   this.hatchLight=new THREE.PointLight('#ffd9a0',5,9,1.8);this.group.add(this.hatchLight);
 
+  // Project the most recent pressure waves onto the architecture only.
+  // Keeping screen coordinates in CSS pixels makes the lens match the film at every DPR.
+  this.viewport={value:new THREE.Vector2(1,1)};
+  this.waves={value:Array.from({length:3},()=>new THREE.Vector4(0,0,0,0))};
   // Shared materials.
   this.bone=keep(this.weather(new THREE.MeshStandardMaterial({color:'#5b7586',roughness:.9,metalness:.03})));
   this.boneDark=keep(this.weather(new THREE.MeshStandardMaterial({color:'#31485a',roughness:.95,metalness:.02})));
@@ -96,7 +100,20 @@ export class VesicleWorld {
 
  /** Mottle a surface with slow, world-anchored variation so it reads as grown and weathered, not moulded. */
  weather(material){
-  material.onBeforeCompile=shader=>{shader.vertexShader='varying vec3 vWorld;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvWorld=(modelMatrix*vec4(transformed,1.)).xyz;');
+  material.onBeforeCompile=shader=>{
+   shader.uniforms.uViewport=this.viewport;shader.uniforms.uWaves=this.waves;
+   shader.vertexShader='varying vec3 vWorld;uniform vec2 uViewport;uniform vec4 uWaves[3];\n'+shader.vertexShader
+    .replace('#include <begin_vertex>','#include <begin_vertex>\nvWorld=(modelMatrix*vec4(transformed,1.)).xyz;')
+    .replace('#include <project_vertex>',`#include <project_vertex>
+     vec2 ndcToPixel=vec2(.5,-.5)*uViewport;
+     vec2 pixel=gl_Position.xy/max(.01,gl_Position.w)*ndcToPixel+.5*uViewport;
+     for(int i=0;i<3;i++){
+      vec4 wave=uWaves[i];if(wave.w<=0.)break;
+      vec2 delta=pixel-wave.xy;
+      float dist=length(delta);
+      float lens=1.-smoothstep(0.,max(14.,wave.z*.45),abs(dist-wave.z));
+      gl_Position.xy+=delta/max(1.,dist)*lens*wave.w*gl_Position.w/ndcToPixel;
+     }`);
    shader.fragmentShader='varying vec3 vWorld;\n'+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
     float grain=sin(vWorld.x*7.+sin(vWorld.y*5.)*2.)*sin(vWorld.y*9.+vWorld.z*6.)*sin(vWorld.z*8.+vWorld.x*3.);float fine=sin(vWorld.x*31.+vWorld.z*17.)*sin(vWorld.y*37.);
     diffuseColor.rgb*=.72+.24*grain+.08*fine;diffuseColor.rgb+=vec3(.01,.07,.06)*smoothstep(.35,1.,grain);`);};
@@ -243,6 +260,12 @@ export class VesicleWorld {
  /** Place the playable objects and advance the scene. Positions arrive in world units. */
  update(t,level,reduced,state,look){
   const clock=reduced?0:t;this.time.value=clock;
+  this.viewport.value.set(state.width,state.height);
+  this.waves.value.forEach((v,i)=>{
+   const wave=state.waves.at(-1-i);
+   if(!reduced&&wave)v.set(wave.x,wave.y,wave.r,wave.energy*Math.min(11,wave.r*.23));
+   else v.set(0,0,0,0);
+  });
   this.scene.fog.color.set(look.seaDeep);this.scene.fog.near=this.distance+.3;this.scene.fog.far=this.distance+24-14*clamp(look.depthFog??.6);
   this.vein.opacity=.55+level*.45;this.eggLight.intensity=5+level*12;this.hatchLight.intensity=4+level*6;
   if(this.coreHalo)this.coreHalo.material.opacity=.7+level*.3+Math.sin(clock*.8)*.05;

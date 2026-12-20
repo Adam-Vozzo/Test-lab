@@ -30,7 +30,12 @@ async def run(base):
    after=await page.evaluate(f'__rosesHost.state.sound.{param}');assert after>before,(key,before,after);reactions[key]=[before,after]
   report['directOrganGestures']=reactions
   await page.evaluate("__rosesHost.setSound({bedLevel:0,rainDensity:1,growthVoice:0})");await page.wait_for_timeout(2600);await page.evaluate('events=[]');await page.evaluate(shared.CAPTURE);await page.locator('#play').click();await page.wait_for_timeout(2200);await page.screenshot(path=str(OUT/'playing-desktop.png'));await page.wait_for_timeout(1000)
-  rain=await page.evaluate("events.filter(e=>e.id.startsWith('roses-rain'))");assert len(rain)>=5,rain;assert all(abs(e['time']-e['when'])<.02 for e in rain),rain
+  rain=await page.evaluate("events.filter(e=>e.id.startsWith('roses-rain'))");assert len(rain)>=5,rain
+  # The transport schedules the sound before the drop falls. A frame callback
+  # firing pulse() at impact would bring back frame-rate-dependent timing.
+  assert all(.27<e['when']-e['time']<.47 for e in rain),rain
+  voices=await page.evaluate("__rosesHost.audio.snapshot().voices.filter(v=>v.id.startsWith('roses-rain'))")
+  assert voices and all(any(v['id']==e['id'] and abs(v['started']-e['when'])<.002 for e in rain) for v in voices),voices
   pcm=await page.evaluate('finishRosesCapture()');assert pcm['rms']>.001 and pcm['peak']<1 and pcm['nonFinite']==0,pcm;report['rainImpactNotes']={'count':len(rain),'pcm':pcm}
   await page.set_viewport_size({'width':844,'height':390});await page.wait_for_timeout(700);await page.screenshot(path=str(OUT/'playing-phone.png'))
   await page.locator('#play').click();n=await page.evaluate("events.filter(e=>e.id.startsWith('roses-rain')).length");await page.wait_for_timeout(1000);assert await page.evaluate("events.filter(e=>e.id.startsWith('roses-rain')).length")==n

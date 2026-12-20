@@ -31,7 +31,7 @@ export class CollectionAudio {
     this.performance = {hold:false,arp:false,bpm:112,arpRate:8};
     this.transport = {playing:false,bpm:112,onStep:null};
     this.sources = new Map();
-    this._voices = []; this._serial = 0; this._generation = 0;
+    this._voices = []; this._fading = new Set(); this._serial = 0; this._generation = 0;
     this._context = null; this._output = null; this._pendingStarts = new Set();
     this._contextListener = null; this._wasRunning = false;
     this._timer = null; this._disposed = false; this._muted = false;
@@ -181,6 +181,7 @@ export class CollectionAudio {
     return {
       waveform: WAVES.has(input.waveform) ? input.waveform : 'triangle',
       tablePosition:number(input.tablePosition,.35,0,1),tableWarp:number(input.tableWarp,0,0,1),
+      tableCoefficients:typeof input.tableCoefficients==='function'?input.tableCoefficients:null,
       ...Object.fromEntries(Object.entries({...RELAY_DEFAULTS,...RECEIVER_DEFAULTS,...ROSES_DEFAULTS}).map(([key,value])=>[key,number(input[key],value,0,1)])),
       attack:number(input.attack,.018,.002,4), decay:number(input.decay,.18,.005,4),
       sustain:number(input.sustain,.65,0,1), release:number(input.release,.55,.015,8),
@@ -201,11 +202,13 @@ export class CollectionAudio {
   }
 
   _applyEffects() {
-    if (!this._context) return;
+    // The old echo is still fading during navigation. Retuning its delay
+    // head here can skip samples. _wake applies the new patch to a fresh line.
+    if (!this._context || this._muted) return;
     const now = this.now;
     this._smooth(this._delay.delayTime, number(this.sound.delayTime,.23,.03,1.1), now, .04);
     this._smooth(this._feedback.gain, number(this.sound.feedback,.18,0,.65), now, .03);
-    this._smooth(this._wet.gain, this._muted ? 0 : number(this.sound.echo,.08,0,.6), now, .025);
+    this._smooth(this._wet.gain, number(this.sound.echo,.08,0,.6), now, .025);
     for(const [node,prefix,fallback,min,max]of [[this._eqLow,'eqLow',160,40,500],[this._eqMid,'eqMid',1200,200,5000],[this._eqHigh,'eqHigh',6000,2000,16000]]){
       this._smooth(node.frequency,Math.min(this._context.sampleRate*.45,number(this.sound[prefix+'Freq'],fallback,min,max)),now,.025);
       this._smooth(node.gain,number(this.sound[prefix+'Gain'],0,-18,18),now,.025);
@@ -220,6 +223,18 @@ export class CollectionAudio {
 
   _wake() {
     if (!this._context || !this._muted) return;
+    // Do not reveal the previous instrument's delay line when the new
+    // instrument first wakes, even if the player switches within one beat.
+    const old=this._delay;
+    this._eqHigh.disconnect(old);
+    this._feedback.disconnect(old);
+    old.disconnect();
+    this._delay=this._context.createDelay(1.2);
+    this._eqHigh.connect(this._delay);
+    this._delay.connect(this._feedback);
+    this._feedback.connect(this._delay);
+    this._delay.connect(this._wet);
+    this._delay.delayTime.value=number(this.sound.delayTime,.23,.03,1.1);
     this._muted = false;
     this._smooth(this._output.gain, this._trim, this.now, .006); this._applyEffects();
   }
@@ -240,9 +255,14 @@ export class CollectionAudio {
     this._wake();
     if (this._context?.state === 'running') {
       if (this.performance.arp) { if (this._nextArp === null) this._nextArp = this.now + .005; this._tick(); }
-      else this._newVoice(source, this.now, 'direct');
+      else this._startDirect(source);
     }
     return source;
+  }
+
+  _startDirect(source) {
+    const now=this.now;
+    this._newVoice(source,number(source.options.when,now,now,now+.12),'direct');
   }
 
   noteUpdate(id, midi, options={}) {
@@ -253,14 +273,24 @@ export class CollectionAudio {
   }
 
   noteOff(id,{force=false}={}) {
-    id = String(id);if(force)this._discardCompletedTap(id);const source = this.sources.get(id); if (!source) return;
+    id = String(id);
+    if(force){
+      this._discardCompletedTap(id);
+      // A crossed string may still be waiting for its onset after pointerup.
+      this._removeSourceVoices(id,this.now);
+    }
+    const source = this.sources.get(id); if (!source) return;
     source.physical = false;
     if (this.performance.hold&&!force) return;
     // A resumed context can create a voice and receive pointerup in the same
     // audio quantum. Its attack is still exactly zero, so the ending gesture
     // must use the existing short-tap audition path rather than release silence.
-    const unheard=!this._voices.some(voice=>voice.generation===source.generation&&voice.start<this.now&&!voice.disposed);
-    this.sources.delete(id); this._removeSourceVoices(id, this.now);
+    const now=this.now, gate=force?0:number(source.options.minGate,0,0,.5);
+    const direct=gate && this._voices.find(v=>v.kind==='direct'&&v.generation===source.generation&&!v.disposed&&v.releaseAt===null);
+    const unheard=!direct&&!this._voices.some(voice=>voice.generation===source.generation&&voice.start<now&&!voice.disposed);
+    this.sources.delete(id);
+    if(direct)this._releaseVoice(direct,Math.max(now,direct.start+gate));
+    else if(!force)this._removeSourceVoices(id,now);
     if (!this.sources.size) this._nextArp = null;
     if(!force&&unheard&&this._wallNow()<=this._completionDeadline){
       this._discardCompletedTap(id);while(this._completedTaps.size>=this.maxVoices)this._discardCompletedTap(this._completedTaps.keys().next().value);
@@ -320,7 +350,7 @@ export class CollectionAudio {
     }
     for (const source of this.sources.values()) {
       const playing = this._voices.some(voice => voice.kind==='direct' && voice.generation===source.generation && !voice.disposed && voice.releaseAt===null);
-      if (!playing) this._newVoice(source,this.now,'direct');
+      if (!playing) this._startDirect(source);
     }
   }
 
@@ -357,9 +387,22 @@ export class CollectionAudio {
     if (!this._context || this._disposed) return null;
     this._cleanup();
     if (this._voices.length >= this.maxVoices) {
-      // Released/quiet voices are stolen first; live source identity stays intact.
-      const victim = [...this._voices].sort((a,b) => (a.releaseAt===null)-(b.releaseAt===null) || this._level(a,this.now)-this._level(b,this.now) || a.serial-b.serial)[0];
-      this._destroyVoice(victim);
+      // Pulses get a release time as soon as they are *scheduled*. A silent
+      // future attack is not a quiet tail. Preserve the rest of its chord.
+      const now = this.now;
+      const rank = v => {
+        if (v.releaseAt !== null && v.releaseAt <= now) return 0;
+        if (v.kind === 'direct' && v.releaseAt === null) return 3;
+        return v.start >= now ? 2 : 1;
+      };
+      const victim = [...this._voices].sort((a,b) => rank(a)-rank(b) ||
+        this._level(a,now)*a.peak-this._level(b,now)*b.peak || a.serial-b.serial)[0];
+      if (kind !== 'direct' && rank(victim) === 3) return null;
+      // When the clock gives us advance notice, fade an outgoing tail before
+      // the replacement starts. Bound this overlap even during rapid bursts.
+      if (rank(victim) === 0 && when > now + .004 && this._fading.size < this.maxVoices) {
+        this._fadeVoice(victim,now,.004);
+      } else this._destroyVoice(victim);
     }
     const context = this._context, options = this._options(source.options);
     const resonator=options.waveform==='resonator'?createRelayVoice(context,midiFrequency(source.midi),options,when):null;
@@ -367,9 +410,10 @@ export class CollectionAudio {
     const roses=options.waveform==='roses'?createRosesVoice(context,midiFrequency(source.midi),options,when):null,engine=resonator||receiver||roses;
     const carrier = resonator?resonator.modes[0].oscillator:engine?engine.carrier:context.createOscillator(), modulator = engine?null:context.createOscillator(), modulation = engine?null:context.createGain();
     const filter = context.createBiquadFilter(), shaper = context.createWaveShaper(), amp = context.createGain();
+    const fade = context.createGain(); fade.gain.value=1;
     const pan = context.createStereoPanner ? context.createStereoPanner() : context.createGain();
     const voice = {id:source.id,generation:source.generation,serial:++this._serial,kind,midi:source.midi,options,start:when,releaseAt:null,releaseLevel:0,releaseDuration:0,stopAt:Infinity,disposed:false,
-      carrier,modulator,modulation,resonator,receiver,roses,engine,filter,shaper,amp,pan,nodes:[...(engine?engine.nodes:[carrier,modulator,modulation]),filter,shaper,amp,pan],envelope:{attack:options.attack,decay:options.decay,sustain:options.sustain},peakScale:resonator ? .32 : receiver||roses ? .26 : .17,peak:(resonator ? .32 : receiver||roses ? .26 : .17)*options.gain*options.velocity};
+      carrier,modulator,modulation,resonator,receiver,roses,engine,filter,shaper,amp,fade,pan,nodes:[...(engine?engine.nodes:[carrier,modulator,modulation]),filter,shaper,amp,fade,pan],envelope:{attack:options.attack,decay:options.decay,sustain:options.sustain},peakScale:resonator ? .32 : receiver||roses ? .26 : .17,peak:(resonator ? .32 : receiver||roses ? .26 : .17)*options.gain*options.velocity};
     if(!engine){this._setWaveform(voice,options);modulator.type = 'sine';} filter.type = 'lowpass';
     const hz = midiFrequency(source.midi);
     if(!engine){carrier.frequency.setValueAtTime(hz,when); carrier.detune.setValueAtTime(options.detune,when);
@@ -381,7 +425,7 @@ export class CollectionAudio {
     (engine||carrier).connect(filter);
     if (voice.shaperActive) { filter.connect(shaper); shaper.connect(amp); }
     else filter.connect(amp);
-    voice.connected = true; amp.connect(pan); pan.connect(this._output);
+    voice.connected = true; amp.connect(fade); fade.connect(pan); pan.connect(this._output);
     if(!engine){modulator.connect(modulation); modulation.connect(carrier.frequency);}
     amp.gain.setValueAtTime(0,when); amp.gain.linearRampToValueAtTime(voice.peak,when+options.attack); amp.gain.linearRampToValueAtTime(voice.peak*options.sustain,when+options.attack+options.decay);
     this._voices.push(voice);
@@ -398,7 +442,7 @@ export class CollectionAudio {
       if(voice.waveKey!==waveform){voice.carrier.type=waveform;voice.waveKey=waveform;}
       return;
     }
-    const coefficients=wavetableCoefficients(options.tablePosition,options.tableWarp),key=coefficients.key;
+    const coefficients=(options.tableCoefficients||wavetableCoefficients)(options.tablePosition,options.tableWarp),key=coefficients.key;
     if(voice.waveKey===key)return;
     let wave=this._periodicWaves.get(key);
     if(!wave){wave=this._context.createPeriodicWave(coefficients.real,coefficients.imag,{disableNormalization:true});this._periodicWaves.set(key,wave);if(this._periodicWaves.size>64)this._periodicWaves.delete(this._periodicWaves.keys().next().value);}
@@ -450,7 +494,7 @@ export class CollectionAudio {
         if (voice.releaseAt!==null) {
           gain.cancelScheduledValues(voice.releaseAt);
           voice.releaseLevel = this._heldLevel(voice,voice.releaseAt);
-          gain.setValueAtTime(voice.releaseLevel*voice.peak,voice.releaseAt);
+          gain.linearRampToValueAtTime(voice.releaseLevel*voice.peak,voice.releaseAt);
           gain.linearRampToValueAtTime(0,voice.releaseAt+voice.releaseDuration);
         }
       }
@@ -477,7 +521,11 @@ export class CollectionAudio {
     const level = this._heldLevel(voice,when), duration = number(release,.55,.008,8);
     voice.releaseAt = when; voice.releaseLevel = level; voice.releaseDuration = duration; voice.stopAt = when+duration+.025;
     const gain = voice.amp.gain;
-    gain.cancelScheduledValues(when); gain.setValueAtTime(level*voice.peak,when); gain.linearRampToValueAtTime(0,when+duration);
+    // Cancelling a future ramp endpoint erases the whole segment, including
+    // the attack preceding a short gate. Recreate it up to the release point.
+    gain.cancelScheduledValues(when);
+    gain.linearRampToValueAtTime(level*voice.peak,when);
+    gain.linearRampToValueAtTime(0,when+duration);
     if(voice.engine)voice.engine.stop(voice.stopAt);
     else try { voice.carrier.stop(voice.stopAt); voice.modulator.stop(voice.stopAt); } catch {}
   }
@@ -486,8 +534,22 @@ export class CollectionAudio {
     for (const voice of [...this._voices]) if (voice.id===id && (voice.kind==='direct'||voice.kind==='arp')) this._releaseVoice(voice,when,release??voice.options.release);
   }
 
+  _fadeVoice(voice,now,duration) {
+    this._voices.splice(this._voices.indexOf(voice),1);
+    this._fading.add(voice);
+    // Do not cancel the attack or release ramp in progress. The independent
+    // gain can silence a voice at any point in either curve without a step.
+    const gain=voice.fade.gain;
+    gain.setValueAtTime(1,now);
+    gain.linearRampToValueAtTime(0,now+duration);
+    voice.stopAt=now+duration+.001;
+    if(voice.engine)voice.engine.stop(voice.stopAt);
+    else {voice.carrier.stop(voice.stopAt);voice.modulator.stop(voice.stopAt);}
+  }
+
   _destroyVoice(voice) {
     if (!voice || voice.disposed) return;
+    this._fading.delete(voice);
     voice.disposed = true; voice.carrier.onended = null;
     if(voice.engine)voice.engine.dispose();
     else{try { voice.carrier.stop(); } catch {}
@@ -496,7 +558,10 @@ export class CollectionAudio {
     const index = this._voices.indexOf(voice); if (index!==-1) this._voices.splice(index,1);
   }
 
-  _cleanup() { for (const voice of [...this._voices]) if (voice.stopAt<=this.now) this._destroyVoice(voice); }
+  _cleanup() {
+    for (const voice of [...this._voices]) if (voice.stopAt<=this.now) this._destroyVoice(voice);
+    for (const voice of this._fading) if (voice.stopAt<=this.now) this._destroyVoice(voice);
+  }
 
   snapshot() {
     const time = this.now;
@@ -510,7 +575,11 @@ export class CollectionAudio {
     } else { this._waveform.fill(0); this._frequency.fill(0); this._rms=0; }
     let step = 0;
     for (const event of this._stepEvents) if (event.when<=time) step=event.step;
-    const voices = this._voices.filter(voice => !voice.disposed && voice.start<=time && voice.stopAt>time).map(voice => ({id:voice.id,midi:voice.midi,level:this._level(voice,time)*voice.options.gain*voice.options.velocity,gate:voice.releaseAt===null||time<voice.releaseAt,started:voice.start,kind:voice.kind}));
+    const voices = this._voices.filter(voice => !voice.disposed && voice.start<=time && voice.stopAt>time).map(voice => ({
+      id:voice.id,midi:voice.midi,level:this._level(voice,time)*voice.options.gain*voice.options.velocity,
+      gate:voice.releaseAt===null||time<voice.releaseAt,started:voice.start,kind:voice.kind,
+      ...(voice.resonator?.sample ? {relay:voice.resonator.sample(time)} : {})
+    }));
     return {time,rms:this._rms,step,voices,waveform:this._waveform,frequency:this._frequency};
   }
 
@@ -521,11 +590,16 @@ export class CollectionAudio {
     if (this._context && !this._muted) this._smooth(this._output.gain, this._trim, this.now, .02);
   }
 
-  panic() {
+  panic({fade=false}={}) {
     for(const id of this._completedTaps.keys())this._discardCompletedTap(id);this._completionDeadline=-Infinity;
     this.sources.clear(); this.transport.playing = false;
     this._nextArp = null; this._nextSequence = null; this._stepEvents = [];
-    for (const voice of [...this._voices]) this._destroyVoice(voice);
+    const now=this.now, smooth=fade&&this._context?.state==='running';
+    if(!smooth)for (const voice of this._fading) this._destroyVoice(voice);
+    for (const voice of [...this._voices]) {
+      if(smooth&&voice.start<now&&voice.stopAt>now&&this._fading.size<this.maxVoices*2)this._fadeVoice(voice,now,.008);
+      else this._destroyVoice(voice);
+    }
     if (this._context) { this._muted=true; this._smooth(this._output.gain,0,this.now,.003); this._smooth(this._wet.gain,0,this.now,.003); }
   }
 

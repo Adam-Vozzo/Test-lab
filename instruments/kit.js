@@ -8,11 +8,11 @@ export function label(ctx,text,x,y,color='#aaa',size=10,align='left'){ctx.save()
 export function line(ctx,points,color='#aaa',width=1){if(!points.length)return;ctx.beginPath();for(let i=0;i<points.length;i++){const p=points[i],x=p.x??p[0],y=p.y??p[1];if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();}
 export function roundedRect(ctx,x,y,w,h,r=3){r=Math.min(Math.abs(w)*.5,Math.abs(h)*.5,r);ctx.beginPath();if(ctx.roundRect)ctx.roundRect(x,y,w,h,r);else{ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}}
 
-export function createSurface(host,{label:description='Playable instrument',bg}={}){
+export function createSurface(host,{label:description='Playable instrument',bg,desynchronized=true}={}){
   const canvas=document.createElement('canvas');canvas.className='instrument-canvas';canvas.tabIndex=0;canvas.setAttribute('role','application');canvas.setAttribute('aria-label',description);
   canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none;outline-offset:-3px;';
   if(bg)canvas.style.background=bg;host.append(canvas);
-  const ctx=canvas.getContext('2d',{alpha:true,desynchronized:true});
+  const ctx=canvas.getContext('2d',{alpha:true,desynchronized});
   const surface={canvas,ctx,width:1,height:1,dpr:1,resize(){
     const r=canvas.getBoundingClientRect();const w=Math.max(1,r.width),h=Math.max(1,r.height),d=Math.min(window.devicePixelRatio||1,1.75);
     if(Math.round(w*d)!==canvas.width||Math.round(h*d)!==canvas.height||d!==surface.dpr){canvas.width=Math.max(1,Math.round(w*d));canvas.height=Math.max(1,Math.round(h*d));ctx.setTransform(d,0,0,d,0,0);}

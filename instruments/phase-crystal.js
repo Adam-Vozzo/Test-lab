@@ -4,7 +4,9 @@
 // light suspended inside a block of optical glass that stands on a lit plinth.
 // Faces behind the figure are drawn first, then the figure, then the faces and
 // edges toward the viewer, so the engraving sits inside the glass.
-import {TAU,clamp,rgba} from './kit.js';
+import {clamp,rgba,line} from './kit.js';
+
+export const reflectionColour='#ffbe83';
 
 const FACES=[[[0,1,3,2],[-1,0,0]],[[4,5,7,6],[1,0,0]],[[0,1,5,4],[0,-1,0]],[[2,3,7,6],[0,1,0]],[[0,2,6,4],[0,0,-1]],[[1,3,7,5],[0,0,1]]];
 const EDGES=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
@@ -19,6 +21,38 @@ export function crystalGeometry(g){
  return{corners,faces,edges,project,bx,by,bz,lowest:Math.max(...corners.map(p=>p.y)),left:Math.min(...corners.map(p=>p.x)),right:Math.max(...corners.map(p=>p.x)),top:Math.min(...corners.map(p=>p.y))};
 }
 const path=(c,points)=>{c.beginPath();points.forEach((p,i)=>i?c.lineTo(p.x,p.y):c.moveTo(p.x,p.y));c.closePath();};
+
+// The handle follows the visible side of the block, including rotated looks.
+// Its three notches correspond to the three playable sixteenth-note offsets.
+export function drawReflection(c,k,v,spread,light){
+ const side=k.project(k.bx,0,0).d>=0?k.bx:-k.bx;
+ const near=k.project(side,k.by*.56,k.bz),far=k.project(side,k.by*.56,-k.bz);
+ const span=Math.hypot(far.x-near.x,far.y-near.y);
+ if(!v.crystal||span<30)return null;
+ const at=f=>k.project(side,k.by*.56,k.bz*(1-2*f));
+ const p=at(.16+spread*.7),intensity=v.crystal*(.64+.36*light);
+ c.save();
+ if(spread>0){
+   // A thin cut through the glass marks the current delayed plane.
+   const z=k.bz*(.68-1.4*spread);
+   path(c,[k.project(-k.bx,k.by,z),k.project(k.bx,k.by,z),k.project(k.bx,-k.by,z),k.project(-k.bx,-k.by,z)]);
+   c.strokeStyle=rgba(reflectionColour,(.09+.32*light)*v.crystal);c.lineWidth=1;c.stroke();
+ }
+ line(c,[near,far],rgba(reflectionColour,.6*intensity));
+ for(let i=0;i<4;i++){
+   const q=at(.16+i*.7/3);
+   line(c,[[q.x,q.y-4],[q.x,q.y+4]],rgba(reflectionColour,intensity));
+ }
+ const glow=c.createRadialGradient(p.x,p.y,0,p.x,p.y,24);
+ glow.addColorStop(0,rgba(reflectionColour,.7*intensity));glow.addColorStop(1,rgba(reflectionColour,0));
+ c.fillStyle=glow;c.fillRect(p.x-24,p.y-24,48,48);
+ c.translate(p.x,p.y);c.rotate(Math.PI/4);
+ c.fillStyle=rgba('#231c17',v.crystal);c.fillRect(-6,-6,12,12);
+ c.strokeStyle=rgba(reflectionColour,Math.min(1,v.crystal*1.25));c.lineWidth=1.5;c.strokeRect(-6,-6,12,12);
+ c.fillStyle=rgba(reflectionColour,v.crystal);c.fillRect(-2.5,-2.5,5,5);
+ c.restore();
+ return {...p,travel:span*.7};
+}
 
 /** Studio backdrop, plinth, light entering the base and the far faces of the block. */
 export function drawCrystalBack(c,w,h,k,v,level){

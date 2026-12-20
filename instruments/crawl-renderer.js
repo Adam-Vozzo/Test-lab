@@ -18,6 +18,22 @@ const hexColour=([h,s,l])=>{const chroma=s*Math.min(l,1-l);return '#'+[0,8,4].ma
 const polygon=(c,points,fill,ink,width=.8)=>{c.beginPath();points.forEach((p,i)=>i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]));c.closePath();if(fill){c.fillStyle=fill;c.fill();}if(ink){c.strokeStyle=ink;c.lineWidth=width;c.stroke();}};
 const audioWire=(c,points,ink,u,weight)=>{if(ink.glow<=.001)return;stroke(c,points,rgba(ink.highlight,ink.glow*.13),weight+Math.min(2,1.8*u)*ink.glow);stroke(c,points,rgba(ink.highlight,ink.glow*.80),Math.max(.45,weight*.6));};
 const controlSize=crawlControlRadius;
+const patrolInk=(creature,a)=>[a.creatureLime,a.creatureCoral,a.creatureTeal,hexColour(mixComponents(a.creatureViolet,'#ececff',.38)),a.legendColour][creature.index];
+const pin=(q,u)=>{
+ const r=controlSize(q,u);
+ if(q.key==='step')return[q.cx,q.cy-Math.max(12,15*u)];
+ return[q.cx+(q.type==='dial'?r+7:Math.max(12,r*.71)),q.cy-r*.58];
+};
+// A clipped corner and a small direction cut echo the copper on the board.
+function trace(c,from,to,colour,width){
+ const [x,y]=from,[xx,yy]=to,dx=xx-x,dy=yy-y;
+ const cut=Math.min(10,Math.abs(dx)*.5,Math.abs(dy)*.5),sx=Math.sign(dx),sy=Math.sign(dy);
+ const path=[[x,y],[xx-sx*cut,y],[xx,y+sy*cut],[xx,yy]];
+ stroke(c,path,colour,width);
+ if(Math.max(Math.abs(dx),Math.abs(dy))<30)return;
+ const [mx,my,ux,uy]=Math.abs(dx)>Math.abs(dy)?[(x+xx)*.5,y,sx,0]:[xx,(y+yy)*.5,0,sy];
+ stroke(c,[[mx-ux*3-uy*2.5,my-uy*3+ux*2.5],[mx+ux,my+uy],[mx-ux*3+uy*2.5,my-uy*3-ux*2.5]],colour,width);
+}
 const formatValue=(q,patch,note)=>{const v=q.value,o=patch?.options;if(!o)return v.toFixed(2);if(q.key==='pitch')return note||String(patch.midi);if(q.key==='range')return v<.5?'LOW':'HIGH';if(q.key==='tone')return o.cutoff>=1000?(o.cutoff/1000).toFixed(1)+'k':Math.round(o.cutoff)+'Hz';if(q.key==='resonance')return o.resonance.toFixed(1)+' Q';if(q.key==='decay')return o.decay.toFixed(2)+'s';if(q.key==='detune')return Math.round(o.detune)+'ct';if(q.key==='gate')return Math.round(patch.gate*100)+'%';if(q.key==='division')return({1:'1/16',2:'1/8',3:'3/16',4:'1/4',6:'3/8',8:'1/2'})[patch.division]||String(patch.division);if(q.key==='accent')return Math.round(o.velocity*100)+'%';if(q.key==='shape')return q.lane===0?({sine:'SIN',triangle:'TRI',sawtooth:'SAW',square:'PULSE',wavetable:'WT'})[o.waveform]||'OSC':q.lane===1?'FM '+Number(o.ratio).toFixed(1):q.lane===2?'WT '+Math.round(o.tablePosition*100):'SB '+Math.round((o.sideband??v)*100);return v.toFixed(2);};
 
 /** The panel and the creatures are projected from the same CSS-pixel world.
@@ -151,24 +167,20 @@ export class CrawlRenderer{
   // Readouts use the same mapped parameters as the sound engine.
   const valueY=q.cy-r-Math.max(5,7*u);text(c,formatValue(q,patch,note),q.cx,valueY,Math.max(7,8.3*u),rgba(a.legendColour,a.legendContrast*(.92+flash*.08)),'center');
  }
- contactTraces(c,panel,a,time,reduced){
-  if(!a.phosphor||reduced)return;
+ contactTraces(c,world,a,time,reduced){
+  const panel=world.panel;
   const u=panel.unit,inks=[a.creatureLime,a.creatureViolet,a.creatureCoral,a.creatureTeal];
-  for(const q of panel.controls){
-   const age=time-q.changedAt;
-   if(q.lane<0||age<0||age>.7)continue;
+  for(const creature of world.creatures){
+   if(creature.state!=='operate'||!creature.reach?.contact)continue;
+   const q=panel.controls.find(control=>control.id===creature.targetId);
+   if(!q||q.lane<0)continue;
    const z=panel.zones[q.lane],busY=z.y+z.h-(8+q.index%3*3)*u;
    const fromY=q.cy+controlSize(q,u)+5*u,toX=z.x+(8+q.index*3)*u;
-   const rise=busY-fromY,run=q.cx-toX,length=Math.abs(rise)+run;
-   if(length<=0)continue;
-   const at=d=>d<=Math.abs(rise)?[q.cx,fromY+Math.sign(rise)*d]:[q.cx-(d-Math.abs(rise)),busY];
-   const end=length*Math.min(1,age/.55),start=Math.max(0,end-length*.29);
-   const points=[at(start)];
-   if(start<Math.abs(rise)&&end>Math.abs(rise))points.push([q.cx,busY]);
-   points.push(at(end));
-   const light=Math.min(1,(.7-age)/.18)*a.phosphor;
-   stroke(c,points,rgba(inks[q.lane],light*.21),3*u);
-   stroke(c,points,rgba(inks[q.lane],light*.85),Math.max(.7,u));
+   const points=[[q.cx,fromY],[q.cx,busY],[toX,busY]],ink=inks[q.lane];
+   const light=reduced?.65:.51+.46*clamp(1-(time-q.changedAt)/.3);
+   stroke(c,points,rgba(ink,light*.28*a.phosphor),4*u);
+   stroke(c,points,rgba(ink,light),Math.max(.85,u));
+   dot(c,q.cx,busY,Math.max(1.8,2*u),ink);
   }
  }
  meter(c,panel,a,snapshot,meta){
@@ -372,16 +384,74 @@ export class CrawlRenderer{
   if(selected===creature.id){const size=20*u;corners(c,head.x-size,head.y-size,size*2,size*2,5*u,rgba(headInk.primary,.48));}
   c.restore();
  }
- guides(c,world,a,u,time){
-  const guides=world.guides instanceof Map?[...world.guides.values()]:Array.isArray(world.guides)?world.guides:Object.values(world.guides||{});
-  for(const guide of guides){if(!Number.isFinite(guide.x)||!Number.isFinite(guide.y))continue;const r=12*u;c.save();c.setLineDash([2*u,4*u]);c.beginPath();c.arc(guide.x,guide.y,r,0,TAU);c.strokeStyle=rgba(a.creatureLime,.48);c.lineWidth=.8;c.stroke();c.setLineDash([]);stroke(c,[[guide.x-r-5*u,guide.y],[guide.x-r+1*u,guide.y]],rgba(a.creatureLime,.68),.8);stroke(c,[[guide.x+r-1*u,guide.y],[guide.x+r+5*u,guide.y]],rgba(a.creatureLime,.68),.8);dot(c,guide.x,guide.y,1.2*u,rgba(a.creatureLime,.7));c.restore();}
+ patrols(c,world,a,u,guides){
+  const badges=[],uses=new Map();
+  for(const g of guides){
+   if(!g.stops&&!g.previewId)continue;
+   const owner=world.creatures.find(creature=>creature.id===g.creatureId);if(!owner)continue;
+   const ink=patrolInk(owner,a),ids=g.stops?.slice()??[];
+   if(g.previewId){if(ids.length===3)ids.length=0;ids.push(g.previewId);}
+   const stops=ids.map(id=>world.panel.controls.find(q=>q.id===id));
+   const pins=stops.map(q=>{
+    const [x,y]=pin(q,u),count=uses.get(q.id)??0,offset=Math.max(14,15*u);
+    uses.set(q.id,count+1);
+    return q.key==='step'?[x,y-offset*count]:[x,y+offset*count];
+   });
+   for(const [i,q]of stops.entries()){
+    const next=pins[i+1]??(ids.length===3?pins[0]:null),[x,y]=pins[i];
+    const touched=owner.state==='operate'&&owner.reach?.contact&&owner.targetId===q.id&&i===owner.reach.stop;
+    if(next)trace(c,pins[i],next,rgba(ink,.22+.26*a.circuitContrast),Math.max(.85,u));
+    const start=q.type==='dial'?[q.cx+controlSize(q,u)*.77,q.cy-controlSize(q,u)*.40]:[q.cx,q.cy];
+    if(touched)stroke(c,[start,[x,y]],rgba(ink,.28*a.phosphor),5);
+    stroke(c,[start,[x,y]],rgba(ink,touched?1:.45),touched?1.8:1);
+    badges.push({x,y,ink,touched,index:i,preview:g.previewId&&i===stops.length-1});
+   }
+  }
+  return badges;
+ }
+ guides(c,world,a,u,guides,badges){
+  for(const guide of guides){
+   if(guide.persistent&&guide.stops?.length){
+    const owner=world.creatures.find(creature=>creature.id===guide.creatureId);
+    if(owner){
+     const s=Math.max(9,12*owner.scale);
+     corners(c,owner.x-s,owner.y-s,s*2,s*2,s*.32,rgba(patrolInk(owner,a),.8));
+    }
+    continue;
+   }
+   const r=Math.max(9,12*u);c.save();c.setLineDash([2*u,4*u]);c.beginPath();c.arc(guide.x,guide.y,r,0,TAU);c.strokeStyle=rgba(a.creatureLime,.65);c.lineWidth=.8;c.stroke();c.setLineDash([]);stroke(c,[[guide.x-r-5*u,guide.y],[guide.x-r+1*u,guide.y]],rgba(a.creatureLime,.68),.8);stroke(c,[[guide.x+r-1*u,guide.y],[guide.x+r+5*u,guide.y]],rgba(a.creatureLime,.68),.8);dot(c,guide.x,guide.y,1.2*u,rgba(a.creatureLime,.7));c.restore();
+  }
+  const r=Math.max(6,6.5*u);
+  for(const {x,y,ink,touched,index,preview}of badges){
+   if(touched)this.lamp(c,x,y,r*3,r*3,ink,a.phosphor);
+   const fill=touched?ink:a.panelColour;
+   polygon(c,[[x-r,y-r],[x+r-3,y-r],[x+r,y-r+3],[x+r,y+r],[x-r,y+r]],fill,rgba(ink,preview?.52:.83),.9);
+   text(c,index+1,x,y+.5,Math.max(9,9*u),touched?a.panelColour:ink,'center');
+  }
+ }
+ legend(c,world,a,u,guides,mode){
+  const w=world.panel.w,size=Math.max(10,9*u),ink=rgba(a.legendColour,a.legendContrast);
+  if(mode==='guide'){
+   const open=guides.findLast(g=>g.previewId||g.stops?.length<3),owner=world.creatures.find(creature=>creature.id===open?.creatureId);
+   const loops=guides.filter(g=>g.stops?.length===3).length;
+   const lead=owner?owner.kind.toUpperCase()+' / '+((open.stops?.length??0)%3+1)+' OF 3':loops?'PATROLS / 0'+loops:'PATROL / 01';
+   const hint=owner?(open.previewId?'LIFT TO SET STOP':'TAP NEXT CONTROL'):loops?'TAP 3 MORE · WANDER CLEARS':'TAP 3 CONTROLS TO LOOP';
+   text(c,lead,13,19,size,owner?patrolInk(owner,a):a.creatureLime);
+   text(c,w<325?'TAP 3 TO LOOP':hint,13,36,size,ink);
+  }else{
+   text(c,'AGENTS / '+String(world.creatures.length).padStart(2,'0'),14,20,size,ink);
+   if(w>=300)text(c,'GUIDE · 3-STOP PATROL',14,36,size,rgba(a.legendColour,a.legendContrast*.8));
+   const changed=world.panel.controls.reduce((n,q)=>n+(world.time-num(q.changedAt,-100)<.7?1:0),0);
+   if(w>620)text(c,'ACT '+String(changed).padStart(2,'0'),14+Math.max(150,149*u),20,size,rgba(a.legendColour,a.legendContrast*.65));
+  }
  }
  draw(c,world,appearance={},snapshot={},meta={}){
   const panel=world.panel;if(!panel)return;const a=this.palette(appearance),{w,h,unit:u}=panel,time=num(world.time,meta.time),dpr=Math.max(.25,num(c.getTransform?.().a,1));
   this.viewport={w,h};this.staticLayer(panel,a,dpr);c.clearRect(0,0,w,h);c.drawImage(this.background,0,0,w,h);this.lastTime=time;
-  this.contactTraces(c,panel,a,time,meta.reducedMotion);
+  const guides=[...world.guides.values()],badges=this.patrols(c,world,a,u,guides);
+  this.contactTraces(c,world,a,time,meta.reducedMotion);
   for(const control of panel.controls)this.control(c,control,a,u,time,meta.playing?meta.step:-1,meta.patches?.[control.lane],meta.notes?.[control.lane]);
-  this.meter(c,panel,a,snapshot,meta);this.response(c,panel,a,meta);this.guides(c,world,a,u,time);
+  this.meter(c,panel,a,snapshot,meta);this.response(c,panel,a,meta);
   if(Array.isArray(meta.notes))for(const z of panel.zones)text(c,meta.notes[z.lane]||'',z.x+z.w*.72,z.y+7*u,Math.max(7.2,8*u),rgba(a.legendColour,a.legendContrast*.64),'right');
   const creatures=world.creatures||[];
   for(const creature of creatures){
@@ -393,8 +463,8 @@ export class CrawlRenderer{
    }
   }
   for(const creature of creatures)this.creature(c,creature,meta.reducedMotion?{...a,colourFlow:0,_reduceAudioMotion:true}:a,num(creature.scale,u),time,meta.selected);
-  text(c,'AGENTS / '+String(creatures.length).padStart(2,'0'),14,24,Math.max(8.5,9*u),rgba(a.legendColour,a.legendContrast*.73));
-  const changed=panel.controls.reduce((n,q)=>n+(time-num(q.changedAt,-100)<.7?1:0),0);if(w>620)text(c,'ACT '+String(changed).padStart(2,'0'),14+Math.max(112,124*u),24,Math.max(7.5,8*u),rgba(a.legendColour,a.legendContrast*.55));
+  this.guides(c,world,a,u,guides,badges);
+  this.legend(c,world,a,u,guides,meta.mode);
  }
  dispose(){if(this.background)this.background.width=this.background.height=0;this.background=null;this.key='';this.lamps.clear();this.sweeps=[];}
 }

@@ -6,7 +6,7 @@ const range=(key,label,min,max,step,section,description,unit='')=>({key,label,mi
 export const definition={
   id:'structure',name:'Structural Score',batch:3,
   theme:{bg:'#080b1b',fg:'#e3e8fa',accent:'#b295ed',muted:'#919bb7'},
-  defaultSound:{waveform:'triangle',attack:.009,decay:.24,sustain:.25,release:.8,cutoff:5400,resonance:2,ratio:3,index:.9,detune:5},
+  defaultSound:{waveform:'triangle',attack:.005,decay:.16,sustain:.18,release:1.38,cutoff:6400,resonance:1.4,ratio:3,index:1.5,detune:2,echo:.13,delayTime:.32,feedback:.21},
   defaultAppearance:{paper:'#eeece4',ink:'#494751',loopColour:'#9573d5',signalColour:'#b3f09e',lobes:7,lobeDepth:.22,tubeWidth:.15,structureDepth:1,lineWeight:.8,historyDepth:.75,historyGain:1.15,asciiDensity:.65,rotation:.035,fieldGlow:.45,panelRotation:.1,foilStrength:.72,discTilt:.55},
   soundControls:[
     {key:'waveform',label:'String waveform',kind:'select',options:[['triangle','Triangle'],['sine','Sine'],['sawtooth','Saw'],['square','Square']],section:'Voice',description:'Oscillator used by score nodes and the spectral loop.'},
@@ -38,17 +38,54 @@ export const definition={
   ]
 };
 
-const original=[0,4,2,6,3,7,5,2,0,3,6,4,7,5,2,1];
-const nodeCount=16,U=128,V=24,MIN_DEGREE=-7,MAX_DEGREE=21;
+// Sixteen editable blocks in two bars. Each stroke starts on a sixteenth,
+// with its remaining strings timed relative to that same audio-clock tick.
+const original=[7,4,2,0,3,5,7,4,6,4,2,0,0,4,7,1];
+const strokes=new Map([
+  // tick, first block, offsets in sixteenths, pluck point, strength
+  [0, [0, [0,.28,.69], .81,.92]], [3, [3,[0], .44,1]],
+  [7, [4, [0,.38,.61], .32,.67]], [12,[7,[0], .7,.59]],
+  [16,[8, [0,.20,.48], .19,.82]], [19,[11,[0], .54,.96]],
+  [24,[12,[0,.43,1.13],.62,.88]], [29,[15,[0], .85,.46]]
+]);
+const nodeCount=16,U=128,V=24,MIN_DEGREE=-7,MAX_DEGREE=21,MIN_PICK_GAP=.012;
+const ribU=row=>((2.25-row+8)%8)/8;
 const hz=m=>440*Math.pow(2,(m-69)/12);
 const random=i=>{const n=Math.sin(i*127.1+311.7)*43758.5453;return n-Math.floor(n);};
 
+// Fourier coefficients of a triangular string displacement with its apex
+// under the pick. At the centre this is the familiar triangle oscillator.
+const stringTables=new Map();
+function stringTable(position){
+  const slot=Math.round(clamp(position,.05,.95)*48);
+  if(!stringTables.has(slot)){
+    const p=slot/48,real=new Float32Array(49),imag=new Float32Array(49);
+    for(let n=1;n<imag.length;n++)imag[n]=2*Math.sin(n*Math.PI*p)/(Math.PI**2*p*(1-p)*n*n);
+    stringTables.set(slot,{key:'structure/string/'+slot,real,imag});
+  }
+  return stringTables.get(slot);
+}
+
+// Both bridges favour upper partials. A stroke in the middle lets the
+// fundamental carry, with a slower attack and a longer, rounder release.
+function stringSound(sound,position,row,velocity){
+  const edge=Math.pow(Math.abs(2*position-1),1.35),bass=row/7;
+  const triangle=sound.waveform==='triangle';
+  return {...sound,...(triangle?{waveform:'wavetable',tablePosition:position,tableCoefficients:stringTable}:{}),
+    velocity,gain:.205+bass*.04,pan:(position-.5)*.62+(3.5-row)*.037,
+    attack:sound.attack*lerp(2.25,.55,edge),decay:sound.decay*lerp(1.28,.68,edge),
+    release:sound.release*lerp(1.12,.55,edge)*(.88+bass*.24),
+    cutoff:sound.cutoff*lerp(.22,1,edge),index:sound.index*lerp(.22,triangle?1.35:2.85,edge)*(.7+.42*velocity)};
+}
+
 export function mount(host,api){
-  const surface=createSurface(host,{label:'Structural score. Drag sequence cubes vertically to edit notes. Select a waveform block on the crossing rail and move it along the rail to change modulation ratio. The tilting metallic disc controls cutoff and resonance; strum adjacent strings to play chords. Play the purple loop; orbit and zoom in its empty space.'});
+  const surface=createSurface(host,{label:'Structural score. Strum up or down across the strings. Pluck the soft centre or the bright ends. Drag sequence cubes vertically to edit notes. Move a waveform block along the crossing rail to change modulation ratio. Tilt the metallic disc for cutoff and resonance. Play the purple loop, orbit and zoom in its empty space.'});
   const {canvas,ctx:c}=surface;canvas.style.position='absolute';canvas.style.inset='0';canvas.style.zIndex='2';
   let discPose={x:0,y:0},discTouch=null;const foilCanvas=document.createElement('canvas');let foilReady=false;
   let pattern=original.slice(),selected=0,cameraView={yaw:.08,pitch:.24,zoom:1.15},rotationPhase=0;
-  let currentTime=0,frameCount=0,gestureSerial=0,history=[],stepEvents=[],sequencePhase=0,wavePositions={sine:.18,triangle:.39,sawtooth:.64,square:.85},pluckTimes=Array(8).fill(-100),lastMidi=api.quantize(0),sizeKey='';
+  let currentTime=0,frameCount=0,gestureSerial=0,history=[],stepEvents=[],sequencePhase=0,wavePositions={sine:.18,triangle:.39,sawtooth:.64,square:.85},lastMidi=api.quantize(0),sizeKey='';
+  let strummed=true,bar=0,playingIndex=0,strumStatus='';
+  const strings=Array(8).fill(null);
   let contacts=new Map(),anchors=new Map(),nav=new Map(),pinch=null,levels=new Float32Array(nodeCount),webgl=null;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const vec=new THREE.Vector3(),raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2(),plane=new THREE.Plane(new THREE.Vector3(0,0,1),0);
@@ -97,7 +134,15 @@ export function mount(host,api){
       const contactGeometry=new THREE.BufferGeometry().setFromPoints(Array.from({length:65},()=>new THREE.Vector3()));
       const connection=new THREE.Line(contactGeometry,new THREE.LineBasicMaterial({color:'#b3f09e',transparent:true,opacity:.8,depthWrite:false}));scene.add(connection);connection.visible=false;
       const dot=new THREE.Mesh(new THREE.SphereGeometry(.055,12,8),new THREE.MeshBasicMaterial({color:'#b3f09e'}));scene.add(dot);dot.visible=false;
-      return {renderer,scene,camera,group,mesh,geometry,material,positions,colors,guide,field,fieldSamples,sheets,sheetTexture,connection,dot,el};
+      const ribs=strings.map((_,row)=>{
+        const band=new THREE.Mesh(new THREE.TorusGeometry(1,.052+row*.007,6,36),
+          new THREE.MeshStandardMaterial({color:'#efc279',roughness:.28,metalness:.45}));
+        band.rotation.set(Math.PI/2,0,TAU*ribU(row),'ZXY');
+        const bead=new THREE.Mesh(new THREE.SphereGeometry(.068,12,8),new THREE.MeshBasicMaterial());
+        group.add(band,bead);
+        return {band,bead};
+      });
+      return {renderer,scene,camera,group,mesh,geometry,material,positions,colors,guide,field,fieldSamples,sheets,sheetTexture,connection,dot,ribs,el};
     }catch{return null;}
   }
   webgl=makeWebGL();
@@ -111,10 +156,31 @@ export function mount(host,api){
   function updateGeometry(t,v){
     if(!webgl)return;
     const {geometry,positions,colors,group}=webgl,base=new THREE.Color(v.loopColour),active=new THREE.Color(v.signalColour),col=new THREE.Color();
-    for(let i=0;i<=U;i++)for(let j=0;j<=V;j++){
-      const n=i*(V+1)+j,p=pointAt(i/U,j/V,t,v,vec);positions[n*3]=p.x;positions[n*3+1]=p.y;positions[n*3+2]=p.z;
-      const level=levels[Math.min(15,Math.floor(i/U*16))];col.copy(base).lerp(active,level*.32);col.multiplyScalar(.78+.17*Math.sin(j/V*TAU)+level*.14);colors[n*3]=col.r;colors[n*3+1]=col.g;colors[n*3+2]=col.b;
+    for(let i=0;i<=U;i++){
+      const slot=i/U*8-.25,nearest=Math.round(slot),hit=strings[(10-nearest)%8];
+      const glow=(hit?.level||0)*Math.max(0,1-Math.abs(slot-nearest)*2.5);
+      const level=levels[Math.min(15,Math.floor(i/U*16))];
+      for(let j=0;j<=V;j++){
+        const n=i*(V+1)+j,p=pointAt(i/U,j/V,t,v,vec);positions[n*3]=p.x;positions[n*3+1]=p.y;positions[n*3+2]=p.z;
+        col.copy(base).lerp(active,Math.max(level*.32,glow*.86));col.multiplyScalar(.78+.17*Math.sin(j/V*TAU)+level*.14);colors[n*3]=col.r;colors[n*3+1]=col.g;colors[n*3+2]=col.b;
+      }
     }
+    // Fit each rib to the actual deformed cross-section, so orbit, folds,
+    // tube thickness and pluck position all remain in the same local space.
+    webgl.ribs.forEach(({band,bead},row)=>{
+      const u=ribU(row),s=strings[row],level=s?.level||0;
+      const outside=pointAt(u,0,t,v,vec),inside=pointAt(u,.5,t,v,band.position);
+      const radius=.5*outside.distanceTo(inside)*(1.018+level*.14+displacement(s,.5)*.12);
+      band.position.lerp(outside,.5);band.scale.set(radius,radius*1.16,radius);
+      band.material.color.set('#efc279').lerp(active,level);
+      band.material.emissive.copy(active).multiplyScalar(level*.68);
+      bead.visible=!!s;
+      if(s){
+        const angle=(1-s.position)*Math.PI;
+        bead.position.set(Math.cos(angle)*radius,Math.sin(angle)*radius*1.16,0).applyQuaternion(band.quaternion).add(band.position);
+        bead.material.color.copy(active);bead.scale.setScalar(.8+level*.72);
+      }
+    });
     geometry.attributes.position.needsUpdate=true;geometry.attributes.color.needsUpdate=true;geometry.computeVertexNormals();
     group.rotation.set(.52+cameraView.pitch,cameraView.yaw,rotationPhase);group.updateMatrixWorld(true);
   }
@@ -148,9 +214,54 @@ export function mount(host,api){
   }
   function editCutoff(contact,p,first=false){const q=cutoffRect();if(contact.dial){const a=Math.atan2(p.y-q.cy,p.x-q.cx);if(first)contact.fraction=(a+Math.PI/2+TAU)%TAU/TAU;else{let delta=a-contact.lastAngle;if(delta>Math.PI)delta-=TAU;if(delta< -Math.PI)delta+=TAU;contact.fraction=clamp(contact.fraction+delta/TAU);}contact.lastAngle=a;soundPatch({cutoff:120*Math.pow(14000/120,contact.fraction)});}else soundPatch({cutoff:120*Math.pow(14000/120,clamp((p.x-q.x)/q.w))});}
   function strum(contact,p,first=false){
-    const r=stringsRect(),rowHeight=r.h/7,now=api.audio.snapshot().time||0,from=first?p.y:contact.lastY;
-    for(let row=0;row<8;row++){const yy=r.y+row*rowHeight,crossed=first?Math.abs(p.y-yy)<=rowHeight*.52:(from-yy)*(p.y-yy)<=0&&Math.abs(from-yy)>.5&&Math.abs(p.y-from)>.5;if(!crossed)continue;const old=contact.notes.get(row);if(old)api.noteOff(old);const id=contact.id+'-s'+row,midi=api.quantize(7-row),velocity=first?.75:clamp(Math.abs(p.y-from)/Math.max(12,rowHeight),.4,1);api.noteOn(id,midi,{...api.state.sound,gain:.14,velocity,pan:(row-3.5)*.06});contact.notes.set(row,id);pluckTimes[row]=now;lastMidi=midi;}
-    contact.lastY=p.y;api.setStatus(`STRUM  ${contact.notes.size} NOTES`);
+    const r=stringsRect(),now=api.audio.now??api.audio.snapshot().time??0,hits=[];
+    const samples=first?[]:p.event.getCoalescedEvents?.()||[];
+    function sample(x,y,time){
+      const rowY=(y-r.y)*7/r.h,position=(x-r.x)/r.w;
+      if(first){
+        contact.lastRow=Math.round(clamp(rowY,0,7));
+        hits.push({row:contact.lastRow,position:clamp(position),time,direction:0,velocity:.82});
+      }else{
+        const dy=rowY-contact.rowY,direction=Math.sign(dy),elapsed=Math.max(0,time-contact.time);
+        // Half-open segments count a grid line only on arrival. Leave a small
+        // dead band before the same wire can be picked again on the return.
+        for(let i=0;i<8&&direction;i++){
+          const row=direction>0?i:7-i,f=(row-contact.rowY)/dy;
+          if(f<=0||f>1||row===contact.lastRow)continue;
+          const point=lerp(contact.position,position,f);
+          if(point<-.05||point>1.05)continue;
+          const speed=clamp(Math.abs(dy)/Math.max(.001,elapsed)/34);
+          hits.push({row,position:clamp(point),time:contact.time+elapsed*f,direction,velocity:.46+.54*Math.sqrt(speed)});
+          contact.lastRow=row;
+        }
+        if(Math.abs(rowY-contact.lastRow)>.3)contact.lastRow=null;
+      }
+      Object.assign(contact,{position,rowY,time});
+    }
+    if(samples.length){
+      const rect=canvas.getBoundingClientRect();
+      for(const event of samples)sample(event.clientX-rect.left,event.clientY-rect.top,event.timeStamp/1000);
+    }
+    sample(p.x,p.y,Number.isFinite(p.event.timeStamp)?p.event.timeStamp/1000:now);
+    if(!hits.length)return;
+    // Reconstruct the intervals in one delivered batch on the audio clock.
+    // Play its leading edge immediately, retaining a little pick separation
+    // even when the browser gives every crossing the same timestamp.
+    let offset=0;
+    for(const hit of hits){
+      hit.gap=contact.lastHit===undefined?0:Math.max(MIN_PICK_GAP,hit.time-contact.lastHit);
+      if(hit!==hits[0])offset+=hit.gap;
+      hit.offset=offset;contact.lastHit=hit.time;
+    }
+    const start=Math.max(now,(contact.lastWhen??-1)+MIN_PICK_GAP),spread=Math.min(1,Math.max(0,now+.11-start)/Math.max(.001,offset));
+    for(const hit of hits){
+      const {row,position,velocity}=hit,id=contact.id+'-s'+row,midi=api.quantize(7-row);
+      const when=Math.min(now+.115,start+hit.offset*spread);
+      const sound=stringSound(api.state.sound,position,row,velocity);
+      api.noteOn(id,midi,{...sound,when,minGate:clamp(sound.attack+.04,.05,.17)});
+      anchors.set(id,{...hit,when,gesture:contact.id,gap:hit.offset?hit.gap*spread:hit.gap});
+      contact.notes.set(row,id);contact.lastWhen=when;
+    }
   }
   function play(contact,first=false){
     const index=contact.role==='loop'?Math.min(15,Math.floor(contact.u*16)):contact.index,midi=api.quantize(pattern[index]);selected=index;lastMidi=midi;
@@ -172,9 +283,9 @@ export function mount(host,api){
       else if(contact.role==='score'){const r=layout().left;pattern[contact.index]=Math.round(clamp(contact.startDegree+(contact.startY-p.y)/(r.h*.023),MIN_DEGREE,MAX_DEGREE));play(contact);api.save();}
       else if(contact.role==='wave')editWave(contact,p);else if(contact.role==='timbre')editTimbre(p);else if(contact.role==='cutoff')editCutoff(contact,p);else strum(contact,p);return;
       }const previous=nav.get(p.id);if(!previous)return;const dx=p.x-previous.x,dy=p.y-previous.y;nav.set(p.id,{x:p.x,y:p.y});if(nav.size>=2&&pinch){const [a,b]=navPair();cameraView.zoom=clamp(pinch.zoom*Math.hypot(a.x-b.x,a.y-b.y)/pinch.distance,.55,1.5);}else{cameraView.yaw+=dx*.008;cameraView.pitch+=dy*.008;}
-    },up(p){end(p);},cancel(p){end(p,true);}
+    },up(p){const contact=contacts.get(p.id);if(contact?.role==='strings')strum(contact,p);end(p);},cancel(p){end(p,true);}
   });
-  function end(p,cancelled=false){const contact=contacts.get(p.id);if(contact){const release=cancelled?(api.noteCancel||api.noteOff):api.noteOff;if(contact.midi!==undefined)release(contact.id);for(const id of contact.notes?.values()||[])release(id);if(cancelled)anchors.delete(contact.id);if(contact.role==='timbre')discTouch=null;contacts.delete(p.id);}nav.delete(p.id);if(nav.size<2)pinch=null;api.save();}
+  function end(p,cancelled=false){const contact=contacts.get(p.id);if(contact){const release=cancelled?(api.noteCancel||api.noteOff):api.noteOff;if(contact.midi!==undefined)release(contact.id);for(const id of contact.notes?.values()||[]){release(id);if(cancelled)anchors.delete(id);}if(cancelled)anchors.delete(contact.id);if(contact.role==='timbre')discTouch=null;contacts.delete(p.id);}nav.delete(p.id);if(nav.size<2)pinch=null;api.save();}
   const wheel=e=>{const rect=canvas.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top,r=layout().loop;if(x<r.x||x>r.x+r.w||y<r.y||y>r.y+r.h||pick(x,y))return;e.preventDefault();cameraView.zoom=clamp(cameraView.zoom*Math.exp(-e.deltaY*.001),.55,1.5);api.save();};canvas.addEventListener('wheel',wheel,{passive:false});
   const keyIds=new Set();
   const keyDown=e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.repeat)return;if(e.key==='Home'){e.preventDefault();cameraView={yaw:.08,pitch:.24,zoom:1.15};}else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();cameraView.yaw+=(e.key==='ArrowLeft'?-.1:e.key==='ArrowRight'?.1:0);cameraView.pitch+=(e.key==='ArrowUp'?-.1:e.key==='ArrowDown'?.1:0);}};canvas.addEventListener('keydown',keyDown);
@@ -226,11 +337,89 @@ c.strokeStyle=rgba(ink,active?.9:.56);c.lineWidth=v.lineWeight*(active?1.2:1);c.
     }
     label(c,'OSC → FM RATIO / ⟂ INDEX',path.a.x,r.y+r.h*.49,rgba(ink,.68),7);label(c,'SEQ '+String((snap.step||0)%16+1).padStart(2,'0'),r.x+r.w-pad,r.y+r.h*.49,rgba(ink,.7),8,'right');
     drawFilterDisc(v,snap);
-    const strings=stringsRect(),time=snap.time||0;label(c,'STRUM / '+api.state.scale.toUpperCase(),strings.x,strings.y-19,rgba(ink,.7),7);
+    drawStrings(v);
+    c.restore();
+  }
+  // Low modes of a string pulled at the contact point, slowed for the eye.
+  // A central pick naturally removes the second and fourth harmonics.
+  function displacement(hit,f){
+    if(!hit||reduced.matches)return 0;
+    const {imag}=stringTable(hit.position),phase=hit.age*(26-hit.row*1.3);
+    let sum=0;
+    for(let n=1;n<=4;n++)sum+=imag[n]*Math.sin(n*Math.PI*f)*Math.cos(n*phase);
+    return sum*(hit.direction||1)*hit.level*hit.velocity;
+  }
+  function drawStrings(v){
+    const {x,y,w,h}=stringsRect(),gap=h/7,ink=v.ink,unit=clamp(gap/26,.72,1.12);
+    const hits=strings.filter(s=>s?.gesture).sort((a,b)=>a.started-b.started);
+    const live=hits.findLast(s=>s.index===undefined),head=live||hits.at(-1),font=clamp(w/22,7,10),header=y-gap*.88;
+    const arrow=head?.direction>0?'↓':head?.direction<0?'↑':'↕';
+    const detail=head?[(Math.abs(.5-head.position)>.27?'BRIGHT':'SOFT'),Math.round(head.position*100)+'%',
+      head.gap?Math.round(head.gap*1000)+' ms':''].filter(Boolean).join(' · '):'SOFT CENTRE · BRIGHT ENDS';
+    const status=live?arrow+'  '+api.noteName(api.quantize(7-live.row))+'  ·  '+detail:'';
+    if(status!==strumStatus){strumStatus=status;api.setStatus(status);}
+    label(c,arrow+' STRUM',x,header,ink,font+1);
+    if(w>=150)label(c,detail,x+w,header,rgba(ink,.9),font,'right');
+    else label(c,head?Math.round(head.position*100)+'%':'↕',x+w,header,ink,font,'right');
+
+    // Two wooden bridges with a shaded soundboard between the brass pins.
+    const top=y-gap*.4,base=y+h+gap*.4,board=c.createLinearGradient(x,0,x+w,0);
+    board.addColorStop(0,'rgba(169,104,34,.22)');board.addColorStop(.24,'rgba(214,164,98,.06)');
+    board.addColorStop(.5,rgba(v.paper,.35));board.addColorStop(.76,'rgba(214,164,98,.06)');board.addColorStop(1,'rgba(169,104,34,.22)');
+    c.fillStyle=board;c.fillRect(x,top,w,base-top);
+    for(const yy of [top,base]){
+      line(c,[[x,yy],[x+w,yy]],rgba(ink,.42),.75);
+      for(let i=1;i<24;i++){
+        const xx=x+w*i/24;
+        line(c,[[xx,yy],[xx,yy+(yy===top?1:-1)*unit*(i%6?2:5)]],rgba(ink,i%6?.4:.72),.8);
+      }
+    }
+    for(const px of [x,x+w]){
+      const half=6*unit,wood=c.createLinearGradient(px-half,0,px+half,0);
+      wood.addColorStop(0,'#937247');wood.addColorStop(.12,'#fff0c9');wood.addColorStop(.65,'#d6b37d');wood.addColorStop(1,'#927045');
+      c.fillStyle='rgba(52,30,14,.18)';c.fillRect(px-half+3,top+2,half*2,base-top+3);
+      c.fillStyle=wood;c.fillRect(px-half,top-2,half*2,base-top+4);
+      c.strokeStyle=rgba(ink,.55);c.lineWidth=.8;c.strokeRect(px-half,top-2,half*2,base-top+4);
+    }
+    const amount=Math.min(11,gap*.38);
     for(let row=0;row<8;row++){
-      const midi=api.quantize(7-row),voiceLevel=Math.max(0,...(snap.voices||[]).filter(voice=>Math.abs(voice.midi-midi)<.5).map(voice=>voice.level||0)),level=Math.sqrt(clamp(voiceLevel*5)),yy=strings.y+row/7*strings.h,age=Math.max(0,time-pluckTimes[row]),amp=Math.min(9,strings.h*.06)*level,pts=[];
-      for(let i=0;i<50;i++){const f=i/49,osc=Math.sin(f*Math.PI)*Math.sin(f*TAU*(2+row*.2)-age*26)*amp;pts.push([strings.x+f*strings.w,yy+osc]);}const gauge=.9+row*.22;line(c,pts.map(q=>[q[0]+2,q[1]+3+level*2]),'rgba(40,30,20,.16)',gauge+1);line(c,pts,rgba('#5a4d3a',.9),gauge+level*.6);line(c,pts.map(q=>[q[0],q[1]-gauge*.3]),rgba('#fff6dc',.75),Math.max(.4,gauge*.3));if(row>4){c.save();c.setLineDash([1.2,1.6]);line(c,pts,'rgba(40,30,20,.35)',gauge);c.restore();}label(c,api.noteName(midi),strings.x-12,yy,rgba(ink,.75),8,'right');for(const px of[strings.x,strings.x+strings.w]){c.fillStyle='rgba(40,30,20,.25)';c.beginPath();c.arc(px+1.5,yy+2,4,0,TAU);c.fill();const pin=c.createRadialGradient(px-1.2,yy-1.4,0,px,yy,4);pin.addColorStop(0,'#fff3c4');pin.addColorStop(.5,'#c9a24a');pin.addColorStop(1,'#6f5521');c.fillStyle=pin;c.beginPath();c.arc(px,yy,3.6,0,TAU);c.fill();}
-    }c.restore();
+      const s=strings[row],level=s?.level||0,yy=y+row*gap,gauge=(1+row*.23)*unit;
+      if(s){
+        c.fillStyle=rgba(v.loopColour,.20*level);c.fillRect(x,yy-gap*.37,w,gap*.74);
+        const width=font*1.85+3;
+        c.fillStyle=rgba(ink,level*.98);c.fillRect(x-9-width,yy-6,width,12);
+      }
+      const pts=Array.from({length:s?49:2},(_,i)=>{const f=s?i/48:i;return [x+f*w,yy+amount*displacement(s,f)];});
+      line(c,pts.map(q=>[q[0]+1,q[1]+3+level*2]),'rgba(40,30,20,.17)',gauge+1);
+      line(c,pts,s?ink:'#604e39',gauge+level);
+      line(c,pts.map(q=>[q[0],q[1]-gauge*.3]),rgba('#fff6dc',.8),Math.max(.4,gauge*.3));
+      if(row>4){c.save();c.setLineDash([1.2,1.6]);line(c,pts,'rgba(40,30,20,.36)',gauge);c.restore();}
+      label(c,api.noteName(api.quantize(7-row)),x-10.5,yy,level>.55?v.paper:ink,font,'right');
+      for(const px of [x,x+w]){
+        const pin=c.createRadialGradient(px-1.2,yy-1.4,0,px,yy,4*unit);
+        pin.addColorStop(0,'#fff9dd');pin.addColorStop(.52,'#dca44a');pin.addColorStop(1,'#60481d');
+        c.fillStyle=pin;c.beginPath();c.arc(px,yy,4*unit,0,TAU);c.fill();
+        c.strokeStyle=rgba(ink,.8);c.stroke();
+        if(s){c.fillStyle=rgba(v.signalColour,level);c.beginPath();c.arc(px,yy,3*unit,0,TAU);c.fill();}
+      }
+    }
+    const last=new Map();
+    for(const s of hits){
+      const px=x+s.position*w,py=y+s.row*gap+amount*displacement(s,s.position),prev=last.get(s.gesture);
+      const size=unit*(3+3*s.velocity),alpha=clamp(s.level*1.4);
+      if(prev&&s.started-prev.started<.45){
+        line(c,[[prev.x,prev.y],[px,py]],rgba(ink,alpha*.8),2.6*unit);
+        line(c,[[prev.x,prev.y],[px,py]],rgba(v.signalColour,alpha),1.2*unit);
+      }
+      c.fillStyle=rgba(v.signalColour,alpha);c.strokeStyle=rgba(ink,alpha);c.lineWidth=1.4;
+      c.beginPath();c.arc(px,py,size,0,TAU);c.fill();c.stroke();
+      c.fillStyle=rgba(ink,alpha);c.beginPath();c.arc(px,py,size*.35,0,TAU);c.fill();
+      last.set(s.gesture,{x:px,y:py,started:s.started});
+    }
+    if(head?.direction){
+      const {x:px,y:py}=last.get(head.gesture),dy=unit*head.direction;
+      line(c,[[px-5*unit,py+dy*8],[px,py+dy*12],[px+5*unit,py+dy*8]],ink,1.8);
+    }
   }
   function drawFilterDisc(v,snap){
     const {cx,cy,rad}=timbreCircle(),cutoff=api.state.sound.cutoff,resonance=api.state.sound.resonance,tiltX=discPose.x,tiltY=discPose.y;
@@ -281,7 +470,13 @@ c.strokeStyle=rgba(ink,active?.9:.56);c.lineWidth=v.lineWeight*(active?1.2:1);c.
   }
   function drawFallback(r,v,t){
     const cx=r.x+r.w/2,cy=r.y+r.h/2,scale=Math.min(r.w,r.h)*.28;
-    for(let j=0;j<10;j++){const pts=[];for(let i=0;i<=180;i++){const a=i/180*TAU,rr=1.28+v.lobeDepth*Math.cos(a*v.lobes)+Math.cos(j/9*TAU)*v.tubeWidth;pts.push([cx+Math.cos(a)*rr*scale,cy+Math.sin(a)*rr*scale*.8+Math.sin(j/9*TAU)*scale*v.tubeWidth]);}line(c,pts,rgba(v.loopColour,.25+j/20),1.4);}
+    const projectPoint=(u,f)=>{const p=pointAt(u,f,t,v,vec);return [cx+p.x*scale,cy+(-.8*p.y+.45*p.z)*scale];};
+    for(let j=0;j<10;j++)line(c,Array.from({length:181},(_,i)=>projectPoint(i/180,j/10)),rgba(v.loopColour,.25+j/20),1.4);
+    strings.forEach((s,row)=>{
+      const u=ribU(row);
+      line(c,Array.from({length:33},(_,i)=>projectPoint(u,i/32)),s?rgba(v.signalColour,.35+s.level):'#eac681',1+row*.1+(s?.level||0)*2);
+      if(s){const [x,y]=projectPoint(u,(1-s.position)/2);c.fillStyle=v.signalColour;c.beginPath();c.arc(x,y,4,0,TAU);c.fill();}
+    });
   }
   function drawSequenceTransfer(v,snap){
     const time=snap.time||0,r=layout().right,nodes=trussNodes(layout().left),destination={x:r.x+r.w*.58,y:r.y+16+r.h*.19*.76},duration=clamp(60/api.state.bpm*.9,.25,1.2);
@@ -306,18 +501,73 @@ c.strokeStyle=rgba(ink,active?.9:.56);c.lineWidth=v.lineWeight*(active?1.2:1);c.
     }else line(c,[[edge.x,edge.y],[point.x,point.y]],rgba(v.signalColour,.6),1);
     if(!webgl){c.strokeStyle=rgba(v.signalColour,.85);c.lineWidth=1;c.beginPath();c.arc(point.x,point.y,7,0,TAU);c.stroke();}
   }
-  function cancel(){const release=api.noteCancel||api.noteOff;for(const p of contacts.values()){if(p.midi!==undefined)release(p.id);for(const id of p.notes?.values()||[])release(id);}for(const id of keyIds)release(id);contacts.clear();anchors.clear();nav.clear();keyIds.clear();pinch=null;stepEvents=[];discTouch=null;}
+  function onStep(step,when){
+    const tick=60/api.state.bpm/4;
+    // Scores saved before stroke phrasing keep their original sixteenth grid.
+    const stroke=strummed?strokes.get(bar*16+step):[step,[0],.5,.8];
+    if(step===15)bar=1-bar;
+    if(!stroke)return;
+    const [start,offsets,point,strength]=stroke;
+    const direction=offsets.length===1?0:Math.sign(pattern[start]-pattern[start+offsets.length-1]);
+    offsets.forEach((offset,i)=>{
+      const index=start+i,degree=pattern[index],midi=api.quantize(degree),row=7-degree;
+      const position=point-i*direction*.055,velocity=strength*(1-i*.085),time=when+offset*tick;
+      const id='structure-sequence-'+index;
+      const sound=strummed?stringSound(api.state.sound,position,clamp(row,0,7),velocity)
+        :{...api.state.sound,gain:.15,pan:(index%8-3.5)*.055};
+      const gate=strummed?clamp(tick*.65,.06,.12):tick*1.04;
+      api.audio.pulse(id,midi,sound,time,gate);
+      anchors.set(id,{index,row,position,velocity,when:time,direction,gesture:'score-'+start,
+        gap:i?(offset-offsets[i-1])*tick:0});
+      stepEvents.push({step:index,when:time});
+    });
+    if(stepEvents.length>64)stepEvents.splice(0,stepEvents.length-64);
+  }
+  function cancel(){
+    const release=api.noteCancel||api.noteOff,ids=new Set(keyIds);
+    for(const p of contacts.values()){
+      if(p.midi!==undefined)ids.add(p.id);
+      for(const id of p.notes?.values()||[])ids.add(id);
+    }
+    // A completed short sweep can still have pending attacks. Panic, import
+    // and destruction must retract these too, even after capture was released.
+    for(const [id,a] of anchors)if(a.gesture&&a.index===undefined&&(a.when>api.audio.now||api.audio.sources?.has(id)))ids.add(id);
+    for(const id of ids)release(id);
+    contacts.clear();anchors.clear();strings.fill(null);nav.clear();keyIds.clear();pinch=null;stepEvents=[];discTouch=null;
+  }
   return {
     frame(t,dt){
       currentTime=t;surface.resize();const discAmount=api.state.appearance.discTilt??.55;discPose.x=lerp(discPose.x,discTouch?-discTouch.y*discAmount:0,1-Math.exp(-dt*9));discPose.y=lerp(discPose.y,discTouch?discTouch.x*discAmount:0,1-Math.exp(-dt*9));applyDiscTouch();const w=surface.width,h=surface.height;if(w<2||h<2)return;const v={...definition.defaultAppearance,...api.state.appearance},snap=api.audio.snapshot(),target=new Float32Array(16);
-      const sounding=new Set();let latest=null;
-      for(const voice of snap.voices||[]){sounding.add(voice.id);if(!latest||(voice.started||0)>(latest.started||0))latest=voice;const anchor=anchors.get(voice.id),sequence=/^structure-sequence-(\d+)/.exec(voice.id),level=Math.sqrt(clamp((voice.level||0)*4));if(anchor)target[anchor.index]=Math.max(target[anchor.index],level);else if(sequence){const i=Number(sequence[1])%16;target[i]=Math.max(target[i],level);}else for(let i=0;i<16;i++)if(Math.abs(voice.midi-api.quantize(pattern[i]))<.6)target[i]=Math.max(target[i],level);}
-      if(latest)lastMidi=latest.midi;if(anchors.size>256)for(const id of anchors.keys()){if(!sounding.has(id)&&![...contacts.values()].some(contact=>contact.id===id))anchors.delete(id);if(anchors.size<=192)break;}
+      const sounding=new Set(),pitches=Array.from({length:8},(_,i)=>api.quantize(7-i));let latest=null;
+      strings.fill(null);
+      for(const voice of snap.voices||[]){
+        const started=voice.started??snap.time,level=Math.sqrt(clamp((voice.level||0)*4));
+        if(started>snap.time)continue;
+        sounding.add(voice.id);
+        if(!latest||started>latest.started)latest=voice;
+        const anchor=anchors.get(voice.id);
+        if(anchor?.index!==undefined)target[anchor.index]=Math.max(target[anchor.index],level);
+        else if(!anchor)for(let i=0;i<16;i++)if(Math.abs(voice.midi-api.quantize(pattern[i]))<.6)target[i]=Math.max(target[i],level);
+        const row=pitches.indexOf(voice.midi);
+        if(row<0||level<.01||started<(strings[row]?.started??-1))continue;
+        const hit=anchor?.row===row&&anchor.when<=started+.001?anchor:null;
+        strings[row]={position:.5,direction:0,velocity:.6,...hit,row,started,level,age:snap.time-started};
+      }
+      if(latest)lastMidi=latest.midi;
+      if(anchors.size>256)for(const [id,a] of anchors){
+        if(!sounding.has(id)&&!api.audio.sources?.has(id)&&!(a.when>snap.time)&&![...contacts.values()].some(contact=>contact.id===id))anchors.delete(id);
+        if(anchors.size<=192)break;
+      }
       for(let i=0;i<16;i++)levels[i]=lerp(levels[i],target[i],1-Math.exp(-dt*12));
-      if(api.state.playing){sequencePhase=(sequencePhase+dt*api.state.bpm/240)%1;if(![...contacts.values()].some(p=>p.role==='loop'||p.role==='score'))selected=(snap.step??0)%16;}
+      if(api.state.playing){
+        const editing=[...contacts.values()].some(p=>p.role==='score');
+        if(!editing&&!reduced.matches)sequencePhase=(sequencePhase+dt*api.state.bpm/240)%1;
+        for(const event of stepEvents)if(event.when<=snap.time)playingIndex=event.step;
+        if(!editing&&![...contacts.values()].some(p=>p.role==='loop'))selected=playingIndex;
+      }
       if(++frameCount%5===0){const data=snap.frequency||[];history.push(Array.from({length:64},(_,i)=>data[Math.floor(Math.pow(i/63,1.7)*Math.max(0,data.length-1))]||0));if(history.length>22)history.shift();}
       if(!reduced.matches&&!nav.size)rotationPhase+=dt*v.rotation;
-      const panes=layout();c.clearRect(0,0,w,h);drawScore(panes.left,v,snap);drawAnalysis(panes.right,v,snap);
+      const panes=layout(),display={...snap,step:playingIndex};c.clearRect(0,0,w,h);drawScore(panes.left,v,display);drawAnalysis(panes.right,v,display);
       if(webgl){
         fit(v);updateGeometry(t,v);webgl.el.style.background=`radial-gradient(ellipse at 50% 50%, ${rgba('#4653bb',v.fieldGlow*(.12+clamp(snap.rms*2,0,.3)))}, transparent 67%)`;
         const pos=webgl.field.geometry.attributes.position.array,freq=snap.frequency||[];let k=0;
@@ -325,16 +575,15 @@ c.strokeStyle=rgba(ink,active?.9:.56);c.lineWidth=v.lineWeight*(active?1.2:1);c.
           const a=(p.u+1)/2,bin=freq.length?(freq[Math.floor(a*freq.length*.6)]||0):0,wave=Math.sin(p.u*3+p.v*2)*.09+bin*.24;
           pos[k++]=p.u*3.1+(p.plane? p.v*.35:0);pos[k++]=p.v*2.15+(p.plane? p.u*.45:0)+wave;pos[k++]=-1.1+(p.plane?p.u*.65:p.v*.7)+wave*.4;
         }
-        webgl.field.geometry.attributes.position.needsUpdate=true;webgl.field.material.opacity=.06+v.fieldGlow*.1;for(const sheet of webgl.sheets){const angle=sheet.userData.angle+t*v.panelRotation;sheet.position.set(Math.cos(angle)*1.85,Math.sin(angle)*1.85,-1.15);sheet.rotation.set(.16*Math.sin(angle),.14*Math.cos(angle),angle);sheet.material.opacity=.32+v.fieldGlow*.55;}
+        webgl.field.geometry.attributes.position.needsUpdate=true;webgl.field.material.opacity=.06+v.fieldGlow*.1;for(const sheet of webgl.sheets){const angle=sheet.userData.angle+(reduced.matches?0:t*v.panelRotation);sheet.position.set(Math.cos(angle)*1.85,Math.sin(angle)*1.85,-1.15);sheet.rotation.set(.16*Math.sin(angle),.14*Math.cos(angle),angle);sheet.material.opacity=.32+v.fieldGlow*.55;}
       }
       else drawFallback(panes.loop,v,t);
-      drawConnection(v,snap);drawSequenceTransfer(v,snap);if(webgl)webgl.renderer.render(webgl.scene,webgl.camera);
+      drawConnection(v,snap);if(!reduced.matches)drawSequenceTransfer(v,snap);if(webgl)webgl.renderer.render(webgl.scene,webgl.camera);
     },
-    onStep(step,when){const midi=api.quantize(pattern[step%16]);stepEvents.push({step,when,midi});if(stepEvents.length>64)stepEvents.shift();api.audio.pulse('structure-sequence-'+step,midi,{...api.state.sound,gain:.15,pan:(step%8-3.5)*.055},when,60/api.state.bpm*.26);},
-    cancel,
-    setPlaying(playing){if(!playing)stepEvents=[];},
-    getData(){return {pattern:pattern.slice(),camera:{...cameraView},wavePositions:{...wavePositions}};},
-    setData(data){cancel();if(Array.isArray(data?.pattern)&&data.pattern.length===16)pattern=data.pattern.map((v,i)=>Number.isFinite(v)?Math.round(clamp(v,MIN_DEGREE,MAX_DEGREE)):original[i]);if(data?.wavePositions)for(const key of Object.keys(wavePositions))if(Number.isFinite(data.wavePositions[key]))wavePositions[key]=clamp(data.wavePositions[key]);if(data?.camera)for(const key of ['yaw','pitch','zoom'])if(Number.isFinite(data.camera[key]))cameraView[key]=key==='zoom'?clamp(data.camera[key],.55,1.5):data.camera[key];},
+    onStep,cancel,
+    setPlaying(playing){bar=0;if(!playing)stepEvents=[];},
+    getData(){return {pattern:pattern.slice(),strummed,camera:{...cameraView},wavePositions:{...wavePositions}};},
+    setData(data){cancel();if(Array.isArray(data?.pattern)&&data.pattern.length===16){strummed=data.strummed===true;pattern=data.pattern.map((v,i)=>Number.isFinite(v)?Math.round(clamp(v,MIN_DEGREE,MAX_DEGREE)):original[i]);}if(data?.wavePositions)for(const key of Object.keys(wavePositions))if(Number.isFinite(data.wavePositions[key]))wavePositions[key]=clamp(data.wavePositions[key]);if(data?.camera)for(const key of ['yaw','pitch','zoom'])if(Number.isFinite(data.camera[key]))cameraView[key]=key==='zoom'?clamp(data.camera[key],.55,1.5):data.camera[key];},
     destroy(){cancel();off();canvas.removeEventListener('wheel',wheel);canvas.removeEventListener('keydown',keyDown);if(webgl){webgl.scene.traverse(object=>{object.geometry?.dispose();if(Array.isArray(object.material))object.material.forEach(m=>m.dispose());else object.material?.dispose();});webgl.sheetTexture.dispose();webgl.renderer.dispose();webgl.renderer.forceContextLoss();webgl.el.remove();}foilCanvas.width=0;foilCanvas.height=0;surface.destroy();}
   };
 }

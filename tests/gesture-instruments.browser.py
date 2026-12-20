@@ -6,6 +6,7 @@ from PATH or Playwright's bundled Chromium is used.
 FORCE_WEBGL1=1 exercises the mobile-compatible shader path.
 """
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -54,7 +55,25 @@ async def main():
             await switch('cellular');p=await panes();left=p['left'];await page.wait_for_function('window.__cellPool?.count>300');idle_pool=await page.evaluate('__cellPool');paused_before=await snapshot()
             async def idle_pixels(time,baseline=False):
                 await page.evaluate('(time)=>window.__idleTime=time',time);await page.wait_for_function('(time)=>__renderedIdleTime===time',arg=time)
-                return await page.evaluate('''(baseline)=>{const g=__lifeGeometry,c=document.querySelector('.instrument-canvas').getContext('2d'),pixels=c.getImageData(Math.floor(g.x*g.dpr),Math.floor(g.y*g.dpr),Math.floor(g.w*g.dpr),Math.floor(g.h*g.dpr)).data;if(baseline){window.__idlePixels=pixels;return 0;}let changed=0;for(let i=0;i<pixels.length;i+=4){if(Math.max(...[0,1,2,3].map(k=>Math.abs(pixels[i+k]-__idlePixels[i+k])))>8)changed++;}return changed;}''',baseline)
+                # The living cells are on the WebGL layer above the 2D grid.
+                # Compare the actual composited board, excluding its labels.
+                clip=await page.evaluate("""()=>{
+                  const g=__lifeGeometry,b=document.querySelector('.instrument-canvas').getBoundingClientRect();
+                  return {x:b.x+g.x,y:b.y+g.y,width:g.w,height:g.h};
+                }""")
+                png=base64.b64encode(await page.screenshot(clip=clip)).decode()
+                return await page.evaluate("""async ([baseline,png])=>{
+                  const blob=new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],{type:'image/png'});
+                  const image=await createImageBitmap(blob);
+                  const {width,height}=image,ctx=new OffscreenCanvas(width,height).getContext('2d');
+                  ctx.drawImage(image,0,0);image.close();
+                  const pixels=ctx.getImageData(0,0,width,height).data;
+                  if(baseline){window.__idlePixels=pixels;return 0;}
+                  let changed=0;
+                  for(let i=0;i<pixels.length;i+=4)
+                    if([0,1,2].some(k=>Math.abs(pixels[i+k]-__idlePixels[i+k])>8))changed++;
+                  return changed;
+                }""",[baseline,png])
             await idle_pixels(10,True);idle_changes=await idle_pixels(12);assert idle_changes>500,'Paused Life board should visibly breathe and drift'
             paused_after=await snapshot();assert paused_after['data']==paused_before['data'],'Ambient motion must not evolve Conway state';assert paused_after['sources']==0 and paused_after['voices']==0,'Ambient motion must remain silent'
             await page.emulate_media(reduced_motion='reduce');await idle_pixels(10,True);assert await idle_pixels(12)==0,'Reduced motion must stop ambient cell deformation'

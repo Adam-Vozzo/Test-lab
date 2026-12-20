@@ -140,18 +140,19 @@ vec3 geometry(vec2 p,float family) {
       float fi=float(i);
       float yy=material-(fi-1.5)*.21;
       yy+=sin(q.x*(4.+fi*.7)-u_time.y+fi*1.7)*(.025+energy*.02);
-      col+=palette(q.x*.14+fi*.11+sin(u_time.z)*.08)*line(yy,w*(.8+energy*.3))*.8;
+      float core=line(yy,w*(1.+energy*.4));
+      col+=palette(q.x*.14+fi*.11+sin(u_time.z)*.08)*(core+line(yy,w*5.)*.09);
     }
     float corridor=1.-smoothstep(.43,.9,abs(material));
     float frequency=7.+detail*13.;
     float ridges=abs(fract(material*frequency)-.5)/frequency;
-    col+=palette(material*.5+q.x*.15+.25)*line(ridges,w*.43)*corridor*detail*.58;
+    col+=palette(material*.5+q.x*.15+.25)*line(ridges,w*.54)*corridor*detail*.72;
     float folded=material+.035*detail*(sin(q.x*13.+q.y*9.-u_time.y)+sin(q.y*19.+q.x*4.+u_time.x));
     float filaments=abs(fract(folded*(18.+detail*18.))-.5)/(18.+detail*18.);
     col+=palette(folded*.7+q.x*.1+.55)*line(filaments,w*.24)*corridor*detail*.27;
     // Very low-density colour between edges makes the material read as a
     // folded surface while leaving the highlights narrow and unsaturated.
-    col+=palette(material*.35+.4)*corridor*.008*detail;
+    col+=palette(material*.35+.4)*corridor*.012*detail;
   } else if(family<1.5) {
     float petals=cos(a*u_shape.y+u_time.x);
     float corr=wave(fract(a/TAU+.5))*(.03+energy*.08);
@@ -202,6 +203,13 @@ vec3 geometry(vec2 p,float family) {
     col+=palette(field*.16+.3)*pow(clamp(field*.1,0.,.4),2.)*.12;
     col*=1.-smoothstep(1.1,1.9,r);
   } else if(family<5.5) {
+    // Keep the ink on the short dimension, in register with the two
+    // playable circles even on a portrait phone.
+    float span=min(1.,u_view.x);
+    p/=span;
+    w/=span;
+    float arc=fract(a/TAU+.5);
+    float signal=wave(arc)*energy*.08;
     for(int i=0;i<4;i++) {
       float fi=float(i);
       vec2 q=turn(fi*.72+u_time.x)*p;
@@ -209,8 +217,14 @@ vec3 geometry(vec2 p,float family) {
       float ratio=.4+fi*.14;
       float oval=length(vec2(q.x,q.y/ratio));
       float perturb=sin(atan(q.y,q.x)*(3.+fi)+u_time.z)*u_flow.y*.04;
-      col+=palette(fi*.19+a/TAU*.12)*line(oval-(.54+fi*.075)-perturb-wave(fract(a/TAU+.5))*energy*.08,w/ratio);
+      float edge=oval-(.54+fi*.075)-perturb-signal;
+      float ribbon=abs(fract(edge*40.+.5)-.5)*.025;
+      float taper=1.-smoothstep(.01,.10,abs(edge));
+      col+=palette(fi*.19+arc*.12)*(line(edge,w/ratio)*1.25+detail*line(ribbon,w*.72)*taper*.54);
     }
+    float braid=sin(8.*a+u_time.z)*(.045+.022*bass);
+    float distanceToRim=abs(length(p)*u_shape.x-.56-braid-signal)-.16;
+    col+=palette(arc+.35)*line(distanceToRim,w*u_shape.x*1.4)*(.32+.58*spectrum(arc));
   } else if(family<6.5) {
     vec2 q=turn(.4+u_time.z)*p;
     q+=vec2(sin(q.y*3.+u_time.x),sin(q.x*3.-u_time.y))*.1*u_flow.y;
@@ -233,28 +247,45 @@ vec3 geometry(vec2 p,float family) {
     col+=palette(.4+angular)*line(r-(.75+bass*.1),w*.45)*.2;
     col+=palette(.7-angular)*line(r-(.57+sin(a*u_shape.y+u_time.x)*.035),w*.35)*.25;
   }
-  for(int i=0;i<4;i++) {
-    vec2 local=u_touch[i].xy/u_shape.x;
-    float dist=length(p-local);
-    col+=palette(float(i)*.17+dist*.5)*line(dist-(.035+u_touch[i].w*.025),w*1.4)*u_touch[i].z*.45;
-  }
   return col*(.65+energy*.65);
 }
 void main() {
   vec2 p=(v_uv-.5)*2.; p.x*=u_view.x;
+  // Pull a single curved crease through the *source* before the two
+  // geometries blend. The lip stays sharp while the trail recirculates.
+  vec2 folded=p;
+  vec3 lip=vec3(0.);
+  float focus=0.;
+  float span=min(1.,u_view.x);
+  for(int i=0;i<4;i++) {
+    if(u_touch[i].z<=0.)continue;
+    vec2 d=(p-u_touch[i].xy)/span;
+    if(dot(d,d)>.14)continue;
+    float amount=u_touch[i].z*(1.+u_touch[i].w*.12);
+    float envelope=1.-smoothstep(.015,.34,length(d));
+    float bend=d.y+.45*d.x-2.8*d.x*d.x;
+    float pull=amount*envelope;
+    folded.y+=span*pull*(.32-1.1*abs(bend));
+    folded.x+=span*pull*d.y*.65;
+    float width=.004+u_view.z*3./span;
+    float crease=line(bend,width)+.3*line(bend+.035*envelope,width*.6);
+    lip+=(palette(d.x*.95+u_touch[i].x*.3)+vec3(.22,.27,.33))*crease*pull*3.;
+    focus=max(focus,pull);
+  }
   vec2 q=transport(p,u_modes.x);
-  vec3 injection=geometry(p,u_modes.x);
+  vec3 injection=geometry(folded,u_modes.x);
   if(u_modes.z<.999 && abs(u_modes.x-u_modes.y)>.1) {
     q=mix(transport(p,u_modes.y),q,u_modes.z);
-    injection=mix(geometry(p,u_modes.y),injection,u_modes.z);
+    injection=mix(geometry(folded,u_modes.y),injection,u_modes.z);
   }
+  injection=injection*(1.+1.8*focus)+lip;
   vec2 uv=q/vec2(u_view.x,1.)*.5+.5;
   vec2 shift=vec2(u_view.y,u_view.z)*u_palette.w*1.3*u_flow.z*(1.-u_effects.w);
   vec3 history=texture2D(u_history,uv).rgb;
   history.r=texture2D(u_history,uv+shift).r;
   history.b=texture2D(u_history,uv-shift).b;
   float boundsFade=smoothstep(0.,.012,uv.x)*smoothstep(0.,.012,uv.y)*(1.-smoothstep(.988,1.,uv.x))*(1.-smoothstep(.988,1.,uv.y));
-  history*=u_flow.x*boundsFade;
+  history*=u_flow.x*boundsFade*(1.-min(.45,focus*u_view.w*7.));
   float injectGain=clamp(u_view.w*60.,.25,3.)*.19;
   vec3 result=history+injection*injectGain*(1.-history*.83);
   // Unbiased sub-byte rounding is essential with RGBA8 history: otherwise
@@ -525,11 +556,12 @@ export class MilkdropRenderer {
     ctx.fillStyle = reducedMotion ? '#03050a' : `rgba(3,5,10,${.06 + (1 - p.feedback) * .35})`;
     ctx.fillRect(0, 0, w, h);
     ctx.save(); ctx.translate(w / 2, h / 2);
-    const t = this.clock, radius = h * .28 * p.scale * (1 + p.zoom * .1);
-    ctx.rotate(t * p.rotation * .06);
+    const t = this.clock, radius = (p.family===5?Math.min(w,h):h) * .28 * p.scale * (1 + p.zoom * .1);
     ctx.lineWidth = Math.max(.7, p.lineWidth * h / 600);
     for (let band = 0; band < 5; band++) {
       ctx.beginPath();
+      const angle=t*p.rotation*.06+(p.family===5?band*.72:0);
+      const cos=Math.cos(angle),sin=Math.sin(angle);
       const colour = fallbackPalette(band * .13, p.hue, p.palette);
       const from = fallbackPalette(band * .13, p.hue, p.paletteFrom);
       const channels = colour.map((value, i) => Math.round(clamp((from[i] + (value - from[i]) * p.paletteMix) * p.exposure, 0, 1) * 255));
@@ -547,6 +579,8 @@ export class MilkdropRenderer {
           x = Math.cos(a + t * .08) * rr;
           y = Math.sin(a + t * .08) * rr * (p.family === 5 ? .45 + band * .1 : 1);
         }
+        const rx=x*cos-y*sin;
+        y=x*sin+y*cos;x=rx;
         for (let touch = 0; touch < 4; touch++) {
           const tx = this.touches[touch * 4] * h / 2, ty = -this.touches[touch * 4 + 1] * h / 2;
           const dx = tx - x, dy = ty - y;
@@ -558,6 +592,18 @@ export class MilkdropRenderer {
       ctx.stroke();
     }
     ctx.restore();
+    for(let i=0;i<4;i++){
+      const strength=this.touches[i*4+2];
+      if(!strength)continue;
+      const length=Math.min(w,h)*.11;
+      ctx.save();
+      ctx.translate(w/2+this.touches[i*4]*h/2,h/2-this.touches[i*4+1]*h/2);
+      ctx.strokeStyle=`rgba(166,239,230,${strength*.65})`;
+      ctx.lineWidth=Math.max(1,h/540);
+      ctx.beginPath();ctx.moveTo(-length,-1.066*length);
+      ctx.quadraticCurveTo(0,.616*length,length,-.166*length);ctx.stroke();
+      ctx.restore();
+    }
   }
 
   reset() {

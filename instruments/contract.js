@@ -12,7 +12,11 @@
  * color, toggle. Every control must have a visible effect or an audio meaning.
  *
  * mount(host,api) returns {frame(tSeconds,dtSeconds),onStep(step,when),
- *   update?(key,kind),cancel?(),destroy(),getData?(),setData?(data)}.
+ *   update?(key,kind),cancel?(),destroy(),getData?(),setData?(data),
+ *   keyboardOptions?(degree)}.
+ * keyboardOptions may return the same per-note sound overrides as a touch.
+ * For direct strums, options.when is an absolute audio time up to 120 ms
+ * ahead and minGate is a minimum gate in seconds. Cancellation bypasses it.
  * Host owns RAF, transport, instrument switching, settings, persistence.
  * Modules own their artwork, playing gestures and their sequencer model.
  * `onStep` is called on the audio look-ahead clock; use `when` for audio.pulse.

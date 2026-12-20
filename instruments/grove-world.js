@@ -16,6 +16,10 @@ const TAU=Math.PI*2;
 export const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,Number.isFinite(v)?v:a));
 const lerp=(a,b,t)=>a+(b-a)*t;
 const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t);};
+export const daylightAt=day=>smooth(.2,.3,day)*(1-smooth(.7,.8,day));
+
+// The same call passes from a morning perch to the lights over the pond.
+const CALL_STEPS=[3,6,8,12],CALL_DEGREES=[0,2,1,0],CALL_ACCENTS=[1,.82,.68,.86];
 
 export function seeded(seed=1){let n=seed>>>0||1;return()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
 
@@ -103,6 +107,13 @@ export class GroveWorld{
   this.trees=placeTrees(this.heights,seeded(seed+101));this.flowers=placeFlowers(this.heights,this.trees,seeded(seed+202));
   this.animals=[];this.lures=[];this.events=[];this.time=0;this.day=.31;this.serial=0;this.counts={...DEFAULT_COUNTS};
   for(const species of SPECIES_ORDER)for(let i=0;i<this.counts[species];i++)this.addAnimal(species);
+  // Frame the first landing in the clearing and give each singer its own tree.
+  // Only stage a new island. setData restores the player's own positions.
+  if(seed===7){
+   const hare=this.animals.find(a=>a.species==='hare'),frog=this.animals.find(a=>a.species==='frog');
+   Object.assign(hare,{x:28.5,z:17.5,y:this.surface(28.5,17.5)});
+   frog.traits.size=.62;
+  }
  }
  height(x,z){const ix=Math.floor(x),iz=Math.floor(z);return ix>=0&&iz>=0&&ix<SIZE&&iz<SIZE?this.heights[iz*SIZE+ix]:this.heightAt(ix,iz);}
  /** Top of whatever an animal stands on: land, or the water surface. */
@@ -124,7 +135,9 @@ export class GroveWorld{
   }
   const a={id,species,x,z,y:this.surface(x,z),heading:random()*TAU,traits:traits||{size:.35+random()*.3,energy:.35+random()*.35,voice:.3+random()*.4},
    phase:random()*TAU,move:null,perch:null,visit:null,carried:false,asleep:false,phrase:null,rest:2+random()*3,lastSound:-10,sounding:0,blink:0,index:this.animals.filter(b=>b.species===species).length,seed:Math.floor(random()*1e6)};
-  if(species==='finch'){const tree=this.nearestTree(x,z);if(tree){a.perch=tree;Object.assign(a,this.perchPoint(tree,a));}}
+  if(species==='finch'){let tree=this.nearestTree(x,z);
+   if(!at&&this.animals.some(b=>b.perch===tree))tree=this.trees.find(t=>!this.animals.some(b=>b.perch===t))||tree;
+   if(tree){a.perch=tree;Object.assign(a,this.perchPoint(tree,a));}}
   if(species==='bee'||species==='firefly')a.y=this.surface(x,z)+1.4+random();
   this.animals.push(a);return a;
  }
@@ -142,7 +155,8 @@ export class GroveWorld{
  lureNear(a,radius){let best=null,d=radius*radius;for(const l of this.lures){const e=(l.x-a.x)**2+(l.z-a.z)**2;if(e<d){d=e;best=l;}}return best;}
 
  /** Daylight 0 at night to 1 at noon; dawn and dusk sit around .25 and .75. */
- get daylight(){return smooth(.2,.3,this.day)*(1-smooth(.7,.8,this.day));}
+ get daylight(){return daylightAt(this.day);}
+ advanceDay(bars,dayLength=24){this.day=(this.day+bars/Math.max(1,dayLength))%1;}
  /** How awake a species is at the current time of day, 0 to 1. */
  activity(species){
   const d=this.daylight,dawn=Math.exp(-(((this.day-.27)/.05)**2));
@@ -184,9 +198,14 @@ export class GroveWorld{
   return null;
  }
 
- /** Continuous motion; behaviour that makes sound waits for step(). */
- update(dt,{dayLength=16,bpm=112,reducedMotion=false,playing=false}={}){
-  this.time+=dt;const seconds=Math.max(10,dayLength*4*60/bpm);if(!reducedMotion)this.day=(this.day+dt/seconds)%1;
+ finishMove(a){
+  const m=a.move;
+  Object.assign(a,m.to);a.move=null;m.then?.();
+ }
+
+ /** An externally clocked day advances on transport steps, even between frames. */
+ update(dt,{dayLength=24,bpm=112,reducedMotion=false,playing=false,advanceDay=true}={}){
+  this.time+=dt;if(advanceDay)this.advanceDay(dt*bpm/240,dayLength);
   this.lures=this.lures.filter(l=>l.until>this.time);
   for(const f of this.flowers)f.lit=Math.max(0,f.lit-dt*.8);
   for(const a of this.animals){
@@ -196,14 +215,12 @@ export class GroveWorld{
    if(a.move){
     const m=a.move,t=clamp((this.time-m.start)/Math.max(.001,m.end-m.start));
     a.x=lerp(m.from.x,m.to.x,t);a.z=lerp(m.from.z,m.to.z,t);a.heading=Math.atan2(m.to.z-m.from.z,m.to.x-m.from.x);
-    const base=lerp(m.from.y,m.to.y,t);a.y=base+Math.sin(t*Math.PI)*m.arc;
-    if(t>=1){a.move=null;if(m.then)m.then();}
+    const base=lerp(m.from.y,m.to.y,t);a.y=base+(reducedMotion?0:Math.sin(t*Math.PI)*m.arc);
+    if(t>=1)this.finishMove(a);
     continue;
    }
    // Without the transport, animals still live: they choose moves on their own clock, silently.
-   if(!playing&&!a.asleep){a.rest-=dt*(.4+a.traits.energy)*awake;if(a.rest<=0){a.rest=1.2+this.random()*2.5;this.plan(a,this.time,.18+.2*(1-a.traits.energy),null);}}
-   if(a.species==='bee'||a.species==='firefly'){const hover=a.visit?a.visit.y+1.3:this.surface(a.x,a.z)+1.5;a.y=lerp(a.y,hover+Math.sin(this.time*3+a.phase)*.12,1-Math.exp(-dt*3));}
-   if(a.species==='firefly'&&a.asleep)a.y=lerp(a.y,this.surface(a.x,a.z)+.3,1-Math.exp(-dt));
+   if(!playing&&!reducedMotion&&!a.asleep){a.rest-=dt*(.4+a.traits.energy)*awake;if(a.rest<=0){a.rest=1.2+this.random()*2.5;this.plan(a,this.time,.18+.2*(1-a.traits.energy),null);}}
   }
  }
 
@@ -235,47 +252,70 @@ export class GroveWorld{
   * names the animal, its role and the musical data the voice needs.
   * `at` is this step's time on the world clock and `beat` the step length.
   */
- step(index,at,beat){
-  const out=[],r=this.random,bar=Math.floor(index/16),pos=index%16;
+ step(index,at,beat,audible=()=>true){
+  const out=[],r=this.random,bar=Math.floor(index/16),pos=index%16,call=CALL_STEPS.indexOf(pos);
+  // The audio scheduler can look past a landing before the next frame sees it.
+  for(const a of this.animals)if(a.move&&a.move.end<=at+1e-8)this.finishMove(a);
+  const singer=this.animals.find(a=>a.species==='finch'&&!a.carried&&a.perch&&!a.move);
+  let singing=this.animals.some(a=>a.phrase);
   for(const a of this.animals){
    if(a.carried)continue;const awake=this.activity(a.species),energy=a.traits.energy;
+   // A scrub can cross dusk between frames, even while a bee is in flight.
+   a.asleep=awake<.18;
+   if(a.asleep){a.phrase=null;a.landing=null;continue;}
    if(a.landing&&a.landing.step<=index){
     const l=a.landing;a.landing=null;
     if(l.step===index&&a.species==='hare')out.push(this.footfall(a,l.x,l.z,at));
     if(l.step===index&&a.species==='bee'){a.visit=l.flower;out.push(this.hum(a,l.flower,at,beat));}
    }
-   if(a.asleep)continue;
+   // Leave space for the first call. Landings still depend on a real hop or visit.
+   if(bar===0){
+    if(a.species==='frog'&&a.index===0&&(pos===0||pos===11))out.push(this.croak(a,at,beat));
+    if(a.species==='hare'&&a.index===0&&!a.move&&(pos===0||pos===8))this.plan(a,at,beat,index);
+    if(a.species==='bee'&&a.index===0&&!a.move&&pos===6)this.plan(a,at,beat,index);
+    if(a===singer&&call>=0)out.push({...this.song(a,this.perchDegree(a)+CALL_DEGREES[call],at),accent:CALL_ACCENTS[call]});
+    if(a.species==='firefly'&&call>=0&&a.index===call%this.counts.firefly)out.push({...this.glint(a,at),accent:CALL_ACCENTS[call]});
+    continue;
+   }
    if(a.species==='hare'&&!a.move&&pos%2===0&&r()<(.12+energy*.38)*awake)this.plan(a,at,beat,index);
    if(a.species==='frog'){
     // Each frog plays a Euclidean rhythm, rotated so frogs interlock rather than double.
     const hits=1+Math.round(energy*3),k=(pos+a.index*3)%16,hit=Math.floor(k*hits/16)!==Math.floor((k-1+16)%16*hits/16)||k===0;
-    if(!a.move&&hit&&r()<.15+awake*.7)out.push(this.croak(a,at,beat));
+    if(!a.move&&hit&&r()<.15+awake*.7&&!out.some(e=>e.kind==='croak'))out.push(this.croak(a,at,beat));
     else if(!a.move&&pos===7&&r()<.08*energy)this.plan(a,at,beat,index);
    }
    if(a.species==='finch'&&a.perch&&!a.move){
-    if(!a.phrase&&pos%4===0&&r()<(.18+energy*.4)*awake)a.phrase=this.compose(a);
-    if(a.phrase&&(energy>.7||pos%2===0)){const note=a.phrase.notes[a.phrase.at++];out.push({kind:'song',animal:a,degree:note,at,octave:1+(a.traits.size<.35?1:0)+(a.y>11?1:0)-(a.traits.size>.75?1:0)});if(a.phrase.at>=a.phrase.notes.length){a.phrase=null;if(r()<.22+energy*.25)this.plan(a,at+beat,beat,index);}}
+    if(!singing&&pos%4===0&&r()<(.18+energy*.4)*awake){a.phrase=this.compose(a);singing=true;}
+    if(a.phrase&&(energy>.7||pos%2===0)){const note=a.phrase.notes[a.phrase.at++];out.push(this.song(a,note,at));if(a.phrase.at>=a.phrase.notes.length){a.phrase=null;if(r()<.22+energy*.25)this.plan(a,at+beat,beat,index);}}
    }
    if(a.species==='bee'&&!a.move){
-    if(!a.visit){this.plan(a,at,beat,index);}
-    else if(pos%4===0&&r()<.22+energy*.4)this.plan(a,at,beat,index);
+    if(pos%4===a.index%4&&(!a.visit||r()<.22+energy*.4))this.plan(a,at,beat,index);
    }
    if(a.species==='firefly'){
     if(!a.move&&r()<.2)this.plan(a,at,beat,null);
-    if(r()<(.03+energy*.1)*awake)out.push({kind:'glint',animal:a,at,degree:Math.round(clamp((a.y-SEA)/8)*6)+(a.seed%3),octave:2});
+    const lead=call>=0&&a.index===(bar+call)%this.counts.firefly;
+    if(r()<(lead?.64+energy*.36:.018+energy*.04)*awake&&!out.some(e=>e.kind==='glint'))out.push({...this.glint(a,at),accent:lead?CALL_ACCENTS[call]:.62});
    }
   }
-  for(const e of out){e.animal.sounding=1;e.animal.lastSound=at;if(e.kind==='glint')e.animal.blink=1;}
-  this.events.push(...out.map(e=>({kind:e.kind,id:e.animal.id,species:e.animal.species,at:e.at,x:e.x??e.animal.x,y:(e.y??e.animal.y),z:e.z??e.animal.z,degree:e.degree})));
+  // Keep the performers moving through a solo so they rejoin in time.
+  const heard=out.filter(e=>audible(e.animal.species));
+  this.events.push(...heard.map(e=>({kind:e.kind,id:e.animal.id,species:e.animal.species,at:e.at,x:e.x??e.animal.x,y:(e.y??e.animal.y),z:e.z??e.animal.z,degree:e.degree})));
   if(this.events.length>64)this.events.splice(0,this.events.length-64);
-  return out;
+  return heard;
  }
  footfall(a,x,z,at){const h=this.height(x,z),material=materialAt(h);return{kind:'footfall',animal:a,at,x,z,y:this.surface(x,z),material,degree:Math.max(0,h-SEA),octave:a.traits.size>.7?-1:0};}
  croak(a,at,beat){return{kind:'croak',animal:a,at,beat,degree:a.index%2?4:0,octave:a.traits.size>.55?-1:0};}
- hum(a,f,at,beat){f.lit=1;return{kind:'hum',animal:a,flower:f,at,x:f.x,z:f.z,y:f.y+1.3,degree:f.degree,duration:beat*(6+Math.round((1-a.traits.energy)*6))};}
+ hum(a,f,at,beat){return{kind:'hum',animal:a,flower:f,at,x:f.x,z:f.z,y:f.y+1.3,degree:f.degree,duration:beat*(6+Math.round((1-a.traits.energy)*6))};}
+ perchDegree(a){return Math.round(clamp((a.y-SEA-2)/8)*4);}
+ song(a,degree,at){return{kind:'song',animal:a,degree,at,octave:1+(a.traits.size<.35?1:0)+(a.y>12.5?1:0)-(a.traits.size>.75?1:0)};}
+ glint(a,at){
+  // Sample flight altitude at the attack. Hover and the drawn arc are cosmetic.
+  const m=a.move,y=m?lerp(m.from.y,m.to.y,clamp((at-m.start)/(m.end-m.start))):a.y;
+  return{kind:'glint',animal:a,at,degree:Math.round(clamp((y-SEA)/8)*6)+(a.seed%3),octave:2};
+ }
  /** A short phrase: a contour that starts near the perch and steps by thirds and seconds. */
  compose(a){
-  const r=this.random,length=3+Math.round(a.traits.energy*4),range=2+Math.round(a.traits.voice*4),start=Math.round(clamp((a.y-SEA-2)/8)*4);let d=start;const notes=[];
+  const r=this.random,length=3+Math.round(a.traits.energy*4),range=2+Math.round(a.traits.voice*4),start=this.perchDegree(a);let d=start;const notes=[];
   for(let i=0;i<length;i++){notes.push(d);d+=[-2,-1,1,1,2][Math.floor(r()*5)];d=Math.max(start-range,Math.min(start+range,d));}
   if(r()<.5)notes.push(start);return{notes,at:0};
  }

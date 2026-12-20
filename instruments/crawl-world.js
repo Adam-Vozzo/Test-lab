@@ -36,7 +36,7 @@ export function buildCrawlPanel(width,height){
   const title=Math.min(22,zoneH*.19),columns=w<600&&h>w?2:5,rows=10/columns,cellW=zoneW/columns,cellH=(zoneH-title)/rows;
   for(let index=0;index<KEYS.length;index++){
    const cx=x+cellW*(index%columns+.5),cy=y+title+cellH*(Math.floor(index/columns)+.48);
-   const values=[[0,2/7,4/7,6/7][lane],[.15,.75,.65,.25][lane],[0,1/3,2/3,1/3][lane],.52+lane*.08,.18,.42+lane*.09,.16+lane*.08,1,[1/3,2/3,0,1/3][lane],lane===0?1:0];
+   const values=[[0,2/7,4/7,6/7][lane],[.15,.75,.65,.25][lane],[0,1/3,2/3,1/3][lane],.52+lane*.08,.18,.42+lane*.09,.16+lane*.08,[1,0,0,1][lane],[1/3,2/3,.5,1][lane],lane===0?1:0];
    const cw=Math.max(10,cellW*.64),ch=Math.max(10,cellH*.64);
    controls.push({id:'v'+lane+'-'+KEYS[index],key:KEYS[index],lane,index,type:TYPES[index],x:cx-cw/2,y:cy-ch/2,w:cw,h:ch,cx,cy,value:values[index],previous:values[index],changedAt:-Infinity,activeBy:null});
   }
@@ -115,21 +115,74 @@ export class CrawlWorld{
   const old=this.panel,sx=w/old.w,sy=h/old.h,values=new Map(old.controls.map(c=>[c.id,c]));this.panel=buildCrawlPanel(w,h);this.controls=this.panel.controls;
   for(const control of this.controls){const previous=values.get(control.id);if(previous)Object.assign(control,{value:previous.value,previous:previous.previous,changedAt:previous.changedAt,activeBy:null});}
   for(const c of this.creatures){c.x*=sx;c.y*=sy;c.reach=null;c.state='wander';c.targetId=null;c.destination=null;c.timer=.15+c.index*.1;this._resetSkeleton(c);}
-  for(const g of this.guides.values()){g.x=clamp(g.x*sx,0,w);g.y=clamp(g.y*sy,0,h);}
+  for(const g of this.guides.values()){
+   g.x=clamp(g.x*sx,0,w);g.y=clamp(g.y*sy,0,h);
+   if(g.stops?.length&&g.persistent)this._placeMarker(g);
+  }
+ }
+ _placeMarker(guide){
+  const target=this.controls.find(q=>q.id===(guide.stops[guide.cursor]??guide.stops.at(-1)));
+  guide.x=target.cx;guide.y=target.cy;
  }
  setGuide(pointerId,x,y){
+  const patrol=this.mode==='guide';
   let guide=this.guides.get(pointerId);
-  if(!guide){const claimed=new Set([...this.guides.values()].filter(g=>!g.persistent).map(g=>g.creatureId)),available=this.creatures.filter(c=>!claimed.has(c.id));if(!available.length)return null;const c=available.reduce((a,b)=>Math.hypot(a.x-x,a.y-y)<=Math.hypot(b.x-x,b.y-y)?a:b);for(const [key,g]of this.guides)if(g.creatureId===c.id)this.guides.delete(key);guide={pointerId,creatureId:c.id,x:clamp(x,0,this.panel.w),y:clamp(y,56,this.panel.h),persistent:false};this.guides.set(pointerId,guide);c.timer=0;}
+  if(!guide){
+   const guides=[...this.guides.values()],claimed=new Set(guides.filter(g=>!g.persistent).map(g=>g.creatureId));
+   const available=this.creatures.filter(c=>!claimed.has(c.id));if(!available.length)return null;
+   // Successive taps belong to the same animal, even when a different one
+   // walks under the next stop. A second held pointer can start another path.
+   const pending=patrol&&guides.findLast(g=>g.persistent&&g.stops?.length<3);
+   const nearest=list=>list.reduce((a,b)=>distance(a,{x,y})<=distance(b,{x,y})?a:b);
+   let owner=pending?available.find(c=>c.id===pending.creatureId):nearest(available);
+   if(patrol&&!pending&&this.guides.has(owner.id)&&distance(owner,{x,y})>Math.max(18,22*owner.scale)){
+    const free=available.filter(c=>!this.guides.has(c.id));if(free.length)owner=nearest(free);
+   }
+   guide=this.guides.get(owner.id)??{creatureId:owner.id,x:owner.x,y:owner.y};
+   this.guides.delete(owner.id);
+   guide.pointerId=pointerId;guide.persistent=false;this.guides.set(pointerId,guide);
+  }
   guide.x=clamp(finite(x,guide.x),this.panel.arena.x,this.panel.arena.x+this.panel.arena.w);guide.y=clamp(finite(y,guide.y),this.panel.arena.y,this.panel.arena.y+this.panel.arena.h);guide.persistent=false;
+  if(patrol){
+   const dist=q=>Math.hypot(q.cx-guide.x,q.cy-guide.y);
+   guide.previewId=this.controls.reduce((a,b)=>dist(a)<=dist(b)?a:b).id;
+   if(guide.stops?.length)return guide.creatureId;
+  }
   const c=this.creatures.find(c=>c.id===guide.creatureId);
-  if(c&&(c.state==='wander'||c.state==='approach')){const target=this._chooseTarget(c,guide);if(target&&target.id!==c.targetId){c.targetId=target.id;c.state='approach';c.reach=null;c.timer=0;}}
+  if(c&&(c.state==='wander'||c.state==='approach'))this._beginApproach(c);
   return guide.creatureId;
  }
- releaseGuide(pointerId,persist=false){const guide=this.guides.get(pointerId);if(!guide)return;guide.persistent=Boolean(persist);if(!persist)this.guides.delete(pointerId);}
- clearGuides(){this.guides.clear();}
+ releaseGuide(pointerId,persist=false,discard=false){
+  const g=this.guides.get(pointerId);if(!g)return;
+  this.guides.delete(pointerId);
+  if(persist&&g.previewId){
+   if(!g.stops||g.stops.length===3){g.stops=[];g.cursor=0;}
+   g.stops.push(g.previewId);
+  }
+  // A cancelled edit discards just the preview. Persistent keys must be
+  // independent of recycled mouse, keyboard and touch identifiers.
+  if(persist||(!discard&&!g.persistent&&g.stops?.length)){
+   g.pointerId=g.creatureId;g.persistent=true;delete g.previewId;
+   if(g.stops?.length)this._placeMarker(g);
+   this.guides.set(g.creatureId,g);
+  }
+  const c=this.creatures.find(c=>c.id===g.creatureId);
+  if(!c||c.state==='recover'||(c.state==='operate'&&c._operated))return;
+  if(this.guides.has(c.id)&&g.stops?.length&&g.stops[g.cursor]===c.targetId)return;
+  if(g.previewId||g.stops?.length){
+   c.state='wander';c.targetId=null;c.destination=null;c.reach=null;c.timer=0;
+   if(this.guides.has(c.id))this._beginApproach(c);
+  }
+ }
+ clearGuides(){for(const id of this.guides.keys())this.releaseGuide(id,false,true);}
  _guideFor(c){return[...this.guides.values()].find(g=>g.creatureId===c.id);}
  _chooseTarget(c,guide){
   const occupied=new Set(this.creatures.filter(other=>other!==c&&['reach','operate','approach'].includes(other.state)).map(other=>other.targetId)),u=this.panel.unit,curiosity=clamp(this._settings.curiosity??.65),origin=guide||c;
+  // A busy stop is a wait, never a substitution or a clock-driven skip.
+  if(guide?.stops||guide?.previewId){
+   const id=guide.stops?guide.stops[guide.cursor]:guide.previewId;
+   return id&&!occupied.has(id)?this.controls.find(q=>q.id===id):null;
+  }
   let best=null,score=Infinity;
   for(const control of this.controls){
    if(occupied.has(control.id))continue;
@@ -140,7 +193,10 @@ export class CrawlWorld{
    if(scoreValue<score){score=scoreValue;best=control;}
   }return best;
  }
- _beginApproach(c){const target=this._chooseTarget(c,this._guideFor(c));if(!target)return;c.targetId=target.id;c.state='approach';c.timer=0;c.destination=null;}
+ _beginApproach(c){
+  const target=this._chooseTarget(c,this._guideFor(c));
+  c.targetId=target?.id??null;c.state=target?'approach':'wander';c.timer=0;c.destination=null;c.velocity=0;
+ }
  _walk(c,target,dt,settings){
   const anatomy=crawlAnatomy(c.kind),u=c.scale,dx=target.x-c.x,dy=target.y-c.y,dist=Math.hypot(dx,dy),speed=clamp(settings.speed??.65),energy=clamp(settings.motionEnergy??.65);
   // Each animal alternates irregular advances and short investigative pauses.
@@ -168,13 +224,21 @@ export class CrawlWorld{
   const grip=crawlActuatorPoint(target,this.panel.unit,this.time);r.tip.x=lerp(r.from.x,grip.x,t);r.tip.y=lerp(r.from.y,grip.y,t);r.knee=solveCrawlIK(r.base,r.tip,34*u,34*u,c.index%2?-1:1);r.contact=r.progress>=.999;
  }
  _operate(c,target){
+  if(!c.reach?.contact||distance(c.reach.tip,crawlActuatorPoint(target,this.panel.unit,this.time))>.001)return null;
+  const guide=this._guideFor(c),stop=guide?.stops?.[guide.cursor]===target.id?guide.cursor:null;
+  if(stop!==null){
+   // A short route parks after its last contact. Only a third stop closes
+   // the circuit. A protected clock switch still counts as a physical visit.
+   c.reach.stop=stop;guide.cursor=(stop+1)%3;
+   if(guide.persistent)this._placeMarker(guide);
+  }
   const oldValue=target.value;if(target.key==='step'&&oldValue>=.5&&this.controls.filter(q=>q.key==='step'&&q.value>=.5).length<=3)return null;let value=oldValue;
   if(['toggle','key'].includes(target.type))value=oldValue>=.5?0:1;
   else if(target.key==='pitch'){const previous=Math.round(oldValue*7),delta=[-3,-2,-1,1,2,3,4][Math.floor(this.random()*7)];value=clamp(previous+delta,0,7)/7;if(value===oldValue)value=previous>3?(previous-2)/7:(previous+2)/7;}
   else if(['shape','division'].includes(target.key)){value=((Math.round(oldValue*3)+1+Math.floor(this.random()*2))%4)/3;}
   else{const delta=(.15+this.random()*.31)*(this.random()<.5?-1:1);value=clamp(oldValue+delta,.04,.96);if(Math.abs(value-oldValue)<.08)value=clamp(oldValue-delta,.04,.96);}
   target.previous=oldValue;target.value=value;target.changedAt=this.time;target.activeBy=c.id;c.pulse=1;c.lastAct=this.time;c.visited.push(target.id);if(c.visited.length>4)c.visited.shift();
-  return{creatureId:c.id,controlId:target.id,key:target.key,lane:target.lane,oldValue,value,time:this.time};
+  return{creatureId:c.id,controlId:target.id,key:target.key,lane:target.lane,oldValue,value,time:this.time,stop};
  }
  _pose(c,dt,reduced){
   const anatomy=crawlAnatomy(c.kind),u=c.scale,head=c.segments[0],energy=clamp(this._settings.motionEnergy??.65);head.x=c.x;head.y=c.y;head.angle=c.angle;
@@ -224,9 +288,11 @@ export class CrawlWorld{
   const population=Math.round(clamp(settings.population??this._population,1,5));if(population!==this._population)this._createPopulation(population);this.time+=dt;const actions=[],activity=clamp(settings.activity??.65);
   for(const c of this.creatures){
    c.scale=creatureScale(this.panel);c.timer-=dt;c.pulse*=Math.exp(-dt*5.5);const control=this.controls.find(q=>q.id===c.targetId);
-   if(c.state==='wander'){
+   if(c.state==='wander'&&this._guideFor(c)){
+    this._beginApproach(c);
+   }else if(c.state==='wander'){
     if(!c.destination){const a=this.panel.arena;c.destination={x:clamp(c.x+(this.random()-.5)*160*c.scale,a.x+20*c.scale,a.x+a.w-20*c.scale),y:clamp(c.y+(this.random()-.5)*130*c.scale,a.y+20*c.scale,a.y+a.h-20*c.scale)};}
-    this._walk(c,c.destination,dt,settings);if(c.timer<=0||this._guideFor(c))this._beginApproach(c);
+    this._walk(c,c.destination,dt,settings);if(c.timer<=0)this._beginApproach(c);
    }else if(c.state==='approach'&&control){
     const grip=crawlActuatorPoint(control,this.panel.unit,this.time),dist=Math.hypot(grip.x-c.x,grip.y-c.y),stop=31*c.scale;
     if(dist<=stop+2*c.scale&&Math.abs(angleDiff(Math.atan2(grip.y-c.y,grip.x-c.x),c.angle))<.28){this._startReach(c,control);}
@@ -241,17 +307,37 @@ export class CrawlWorld{
   }
   return actions;
  }
- getData(){return{seed:this.seed,randomState:this._randomState,mode:this.mode,controls:Object.fromEntries(this.controls.map(c=>[c.id,c.value])),creatures:this.creatures.map(c=>({id:c.id,x:c.x/this.panel.w,y:c.y/this.panel.h,angle:c.angle})),guides:[...this.guides.values()].filter(g=>g.persistent).map(g=>({creatureId:g.creatureId,x:g.x/this.panel.w,y:g.y/this.panel.h}))};}
+ getData(){
+  const guides=[];
+  for(const g of this.guides.values()){
+   if(!g.persistent&&!g.stops?.length)continue;
+   const saved={creatureId:g.creatureId,x:g.x,y:g.y};
+   if(g.stops?.length){saved.stops=[...g.stops];saved.cursor=g.cursor;this._placeMarker(saved);}
+   saved.x/=this.panel.w;saved.y/=this.panel.h;guides.push(saved);
+  }
+  return{seed:this.seed,randomState:this._randomState,mode:this.mode,controls:Object.fromEntries(this.controls.map(c=>[c.id,c.value])),creatures:this.creatures.map(c=>({id:c.id,x:c.x/this.panel.w,y:c.y/this.panel.h,angle:c.angle})),guides};
+ }
  setData(data){
   if(!data||typeof data!=='object')return;
   if(Number.isFinite(data.seed))this.seed=data.seed>>>0;if(Number.isFinite(data.randomState))this._randomState=data.randomState>>>0;else this._randomState=this.seed;
   if(data.mode==='guide'||data.mode==='wander')this.mode=data.mode;
   if(data.controls&&typeof data.controls==='object'&&!Array.isArray(data.controls))for(const c of this.controls)if(Number.isFinite(data.controls[c.id])){c.value=c.previous=clamp(data.controls[c.id]);c.changedAt=-Infinity;c.activeBy=null;}
   if(Array.isArray(data.creatures)&&data.creatures.length>=1&&data.creatures.length<=5)this._createPopulation(data.creatures.length);
+  this._settings.mode=this.mode;this._settings.population=this._population;
   if(Array.isArray(data.creatures))for(const saved of data.creatures){const c=this.creatures.find(q=>q.id===saved?.id);if(!c||!Number.isFinite(saved.x)||!Number.isFinite(saved.y))continue;c.x=clamp(saved.x,.04,.96)*this.panel.w;c.y=clamp(saved.y,.1,.95)*this.panel.h;c.angle=finite(saved.angle,c.angle);c.state='wander';c.timer=.1;c.reach=null;c.targetId=null;c.destination=null;this._resetSkeleton(c);}
   // Constructing additional bodies seeds their individual phases; an imported
   // random stream resumes after construction, rather than consuming new draws.
   if(Number.isFinite(data.randomState))this._randomState=data.randomState>>>0;
-  this.guides.clear();if(this.mode==='guide'&&Array.isArray(data.guides))for(const [index,g]of data.guides.slice(0,5).entries()){if(!this.creatures.some(c=>c.id===g?.creatureId)||!Number.isFinite(g.x)||!Number.isFinite(g.y))continue;this.guides.set('saved-'+index,{pointerId:'saved-'+index,creatureId:g.creatureId,x:clamp(g.x)*this.panel.w,y:clamp(g.y)*this.panel.h,persistent:true});}
+  this.guides.clear();
+  if(this.mode==='guide'&&Array.isArray(data.guides))for(const g of data.guides.slice(0,5)){
+   if(!this.creatures.some(c=>c.id===g?.creatureId)||!Number.isFinite(g.x)||!Number.isFinite(g.y))continue;
+   const guide={pointerId:g.creatureId,creatureId:g.creatureId,x:clamp(g.x)*this.panel.w,y:clamp(g.y)*this.panel.h,persistent:true};
+   if(Array.isArray(g.stops)){
+    const stops=g.stops.slice(0,3).filter(id=>this.controls.some(q=>q.id===id));
+    if(!stops.length)continue;
+    guide.stops=stops;guide.cursor=clamp(Math.floor(finite(g.cursor,0)),0,Math.min(2,stops.length));this._placeMarker(guide);
+   }
+   this.guides.set(guide.creatureId,guide);
+  }
  }
 }

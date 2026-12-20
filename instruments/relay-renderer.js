@@ -50,40 +50,52 @@ export class RelayRenderer {
       }
       // A pair of machined terminal rails makes the six reeds a suspended body.
       this.retainerGroup=new THREE.Group();this.group.add(this.retainerGroup);
+      this.terminals=[];this.projected=new THREE.Vector3();
       const railMaterial=new THREE.MeshStandardMaterial({color:0x273239,metalness:.88,roughness:.3}),boltMaterial=new THREE.MeshStandardMaterial({color:0x88999f,metalness:.9,roughness:.22});
       this.resources.push(railMaterial,boltMaterial);
       for(const side of [-1,1]){
         const a=side*.5*TAU*1.12,cx=Math.sin(a)*.6,cy=side*1.77,cz=Math.cos(a)*.64;
         const railGeometry=new THREE.BoxGeometry(1.25,.1,.18),rail=new THREE.Mesh(railGeometry,railMaterial);rail.position.set(cx,cy,cz-.02);rail.rotation.y=-.07;this.retainerGroup.add(rail);this.resources.push(railGeometry);
-        for(let k=0;k<6;k++){const geo=new THREE.CylinderGeometry(.035,.035,.035,8),bolt=new THREE.Mesh(geo,boltMaterial);bolt.rotation.x=Math.PI/2;bolt.position.set(cx+(k-2.5)*.166,cy,cz+.09);this.retainerGroup.add(bolt);this.resources.push(geo);}
+        for(let k=0;k<6;k++){const geo=new THREE.CylinderGeometry(.035,.035,.035,8),bolt=new THREE.Mesh(geo,boltMaterial);bolt.rotation.x=Math.PI/2;bolt.position.set(cx+(k-2.5)*.166,cy,cz+.09);this.retainerGroup.add(bolt);this.resources.push(geo);if(side>0)this.terminals.push(bolt);}
       }
       this.available=true;
     }catch{this.destroy();this.disposed=false;}
   }
-  render(rect,t,sound,appearance,activity,reducedMotion=false){
+  anchors(rect){
+    return this.terminals.map(bolt=>{
+      const p=this.projected.setFromMatrixPosition(bolt.matrixWorld).project(this.camera);
+      return {x:rect.x+(1+p.x)*rect.w*.5,y:rect.y+(1-p.y)*rect.h*.5};
+    });
+  }
+  render(rect,t,sound,appearance,levels,reducedMotion=false){
     if(!this.available||this.disposed)return false;
     const key=[Math.round(rect.w),Math.round(rect.h),window.devicePixelRatio].join(':');
     if(key!==this.size){this.size=key;const dpr=renderPixelRatio(rect.w,rect.h,window.devicePixelRatio||1,{maxDpr:1.6,maxPixels:this.profile.mobile?520000:950000});this.renderer.setPixelRatio(dpr);this.renderer.setSize(Math.max(1,rect.w),Math.max(1,rect.h),false);this.camera.aspect=rect.w/rect.h;this.camera.updateProjectionMatrix();const tan=Math.tan(this.camera.fov*Math.PI/360);this.camera.position.z=Math.max(...this.fitPoints.map(p=>p.z*1.18+Math.max(Math.abs(p.x)*1.18/(tan*this.camera.aspect),Math.abs(p.y*1.18-.12)/tan)*1.045));this.gate.reset();}
     this.canvas.style.left=rect.x+'px';this.canvas.style.top=rect.y+'px';this.canvas.style.width=rect.w+'px';this.canvas.style.height=rect.h+'px';
     if(!this.gate.due(t*1000))return true;
     const motion=reducedMotion?0:appearance.idleMotion,now=reducedMotion?0:t;
-    const strength=clamp(activity,0,1.5),material=clamp(sound.material),damping=clamp(sound.damping),size=appearance.chamberScale||1;
+    const material=clamp(sound.material),size=appearance.chamberScale||1;
     this.group.scale.setScalar(size);
     this.group.rotation.x=.1+Math.sin(now*.17)*.055*motion;
     this.group.rotation.y=-.43+Math.sin(now*.12)*.11*motion+(material-.32)*.18;
     this.group.rotation.z=-.15+Math.sin(now*.14)*.025*motion;
 
     for(const reed of this.reeds){const {k,geometry,material:mat,edgeGeometry,edgeMaterial}=reed,position=geometry.attributes.position.array,edge=edgeGeometry.attributes.position.array;
-      const offset=(k-2.5)*.255,phase=k*1.83,amp=(.012*motion+strength*.11*(1-damping*.65))*Math.sin(now*(3.6+k*.14)+phase);
+      const strength=clamp(typeof levels==='number'?levels:levels[k]);
+      // One standing wave per ribbon. Its ends stay fixed to the retainers.
+      const offset=(k-2.5)*.255,phase=k*1.83;
+      const amp=reducedMotion?0:strength*.087*appearance.vibration*Math.sin(now*(7.7+k*2.6)+phase);
       for(let i=0;i<=this.segments;i++){
-        const u=i/this.segments,angle=(u-.5)*TAU*1.12,bulge=Math.pow(Math.sin(u*Math.PI),.65),cx=Math.sin(angle)*(.6+material*.22*bulge)+offset*(.65+.55*bulge),cy=(u-.5)*3.48,cz=Math.cos(angle)*(.64+material*.2*bulge)+Math.sin(u*Math.PI*2+phase)*amp;
-        const twist=angle*.47+k*.13,half=(.105+.09*bulge)*(1+material*.18),motionX=Math.sin(u*Math.PI*(2+k%3)+now*6+phase)*amp*bulge;
+        const u=i/this.segments,angle=(u-.5)*TAU*1.12,bulge=Math.pow(Math.sin(u*Math.PI),.65),wave=Math.sin(u*Math.PI*(k+1))*amp;
+        const cx=Math.sin(angle)*(.6+material*.22*bulge)+offset*(.65+.55*bulge),cy=(u-.5)*3.48,cz=Math.cos(angle)*(.64+material*.2*bulge)+wave*.67;
+        const twist=angle*.47+k*.13,half=(.105+.09*bulge)*(1+material*.18),motionX=wave;
         for(let side=0;side<2;side++){const s=side?1:-1,p=(i*4+side)*3;position[p]=cx+Math.cos(twist)*half*s+motionX;position[p+1]=cy+Math.sin(twist)*half*s*.25;position[p+2]=cz+Math.sin(twist)*half*s+offset*.16;position[p+6]=position[p];position[p+7]=position[p+1];position[p+8]=position[p+2]-.028;}
       }
       let e=0;for(let i=0;i<this.segments;i++)for(let side=0;side<2;side++){const a=(i*4+side)*3,b=((i+1)*4+side)*3;for(let q=0;q<3;q++)edge[e++]=position[a+q];for(let q=0;q<3;q++)edge[e++]=position[b+q];}
       geometry.attributes.position.needsUpdate=true;geometry.computeVertexNormals();edgeGeometry.attributes.position.needsUpdate=true;
-      mat.iridescence=appearance.iridescence;mat.roughness=appearance.metalRoughness;mat.envMapIntensity=.68+appearance.metalLight*.75;mat.emissive.set(appearance.signalColour);mat.emissiveIntensity=strength*.035*(1+k*.08);
-      edgeMaterial.opacity=appearance.wireContrast*.55;edgeMaterial.color.set(appearance.wireColour);
+      mat.iridescence=appearance.iridescence;mat.roughness=appearance.metalRoughness;mat.envMapIntensity=.68+appearance.metalLight*.75;mat.emissive.set(appearance.signalColour);mat.emissiveIntensity=strength*strength*.77;
+      edgeMaterial.opacity=clamp(appearance.wireContrast*1.15+strength);
+      edgeMaterial.color.set(appearance.wireColour).multiplyScalar(1.8).lerp(mat.emissive,Math.sqrt(strength)).multiplyScalar(1+strength*1.7);
     }
     this.renderer.render(this.scene,this.camera);return true;
   }

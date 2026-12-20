@@ -199,6 +199,47 @@ test('replacing an instrument sound resets effects omitted by the incoming instr
   f.audio.configure({ratio:3});assert.equal(f.audio.sound.index,1.2);assert.equal(voice.options.ratio,3);await f.audio.dispose();
 });
 
+test('gates preserve the attack and decay leading into release, including live changes',async()=>{
+  const f=fixture();await f.audio.start();
+  for (const gate of [.1875,.45,.55,.75,1]) {
+    const v=f.audio.pulse('birth',64,{attack:.45,decay:.3,sustain:.75,release:2.2},1.06,gate);
+    const check=()=>{
+      const segment=v.amp.gain.events.find(e=>e.time===v.releaseAt);
+      assert.equal(segment.kind,'ramp');
+      assert.ok(Math.abs(segment.value-f.audio._heldLevel(v,v.releaseAt)*v.peak)<1e-8);
+      assert.equal(v.amp.gain.events.at(-1).value,0);
+    };
+    check();f.audio._updateVoice(v,64,{...v.options,gain:.37});check();
+  }
+  await f.audio.dispose();
+});
+
+test('sixteen generations of scheduled five-note births survive two held notes and long tails',async()=>{
+  const f=fixture();await f.audio.start();
+  f.audio.noteOn('left',48);f.audio.noteOn('right',52);
+  for(let generation=0;generation<16;generation++){
+    const when=f.now+.06;
+    const chord=Array.from({length:5},(_,i)=>f.audio.pulse('birth-'+i,55+i,{attack:.45,release:2.2},when,.1875));
+    assert.ok(chord.every(v=>f.audio._voices.includes(v)));
+    assert.ok(f.audio._voices.length<=16);
+    assert.ok(f.audio._fading.size<=5);
+    f.advance(.10);
+    assert.equal(f.audio._fading.size,0);
+    const active=f.audio.snapshot().voices.filter(v=>v.gate&&v.level>0);
+    assert.deepEqual(active.map(v=>v.id),['left','right','birth-0','birth-1','birth-2','birth-3','birth-4']);
+    f.advance(60/112/2-.10);
+  }
+  f.audio.panic();assert.equal(f.audio._fading.size,0);await f.audio.dispose();
+});
+
+test('a sequencer cannot displace fingers when every voice is held',async()=>{
+  const f=fixture({maxVoices:2});await f.audio.start();
+  f.audio.noteOn('one',55);f.audio.noteOn('two',60);
+  assert.equal(f.audio.pulse('auto',63,{},f.now+.05),null);
+  assert.deepEqual(f.audio.snapshot().voices.map(v=>v.id),['one','two']);
+  await f.audio.dispose();
+});
+
 test('voice allocation is bounded and stolen oscillators disconnect',async()=>{
   const f=fixture({maxVoices:4});await f.audio.start();const original=f.audio.pulse('old',60,{release:4},1,.1);f.advance(.2);
   for(let i=0;i<12;i++)f.audio.noteOn('touch-'+i,60+i);
@@ -282,7 +323,7 @@ test('Relay routes a bounded modal bank through the common output and preserves 
  const f=fixture({maxVoices:4});await f.audio.start();f.audio.configure({waveform:'resonator',material:.32,damping:.38,brightness:.58,strike:.28,excitation:.22,gain:.78});
  f.audio.noteOn('tine',60);const v=f.audio._voices[0];assert.ok(v.resonator);assert.equal(v.modulator,null);assert.equal(v.resonator.modes.length,6);
  assert.deepEqual(v.resonator.output.connections,[v.filter]);assert.deepEqual(v.pan.connections,[f.audio.output]);
- assert.equal(v.nodes.length,17);assert.ok(v.resonator.modes.every(m=>m.oscillator.started===1));
+ assert.equal(v.nodes.length,18);assert.ok(v.resonator.modes.every(m=>m.oscillator.started===1));
  f.advance(.2);f.audio.noteUpdate('tine',64,{material:.9,damping:.7,excitation:.6,pan:.5});
  assert.strictEqual(f.audio._voices[0],v);assert.equal(v.midi,64);assert.equal(v.pan.pan.value,.5);
  assert.equal(v.resonator.modes[0].oscillator.frequency.value,midiFrequency(64));
@@ -306,7 +347,7 @@ test('Relay supports Hold, independent arp provenance, cancelled future notes an
 test('Receiver shares its finite noise buffer while keeping independent voices and live expression',async()=>{
  const f=fixture({maxVoices:4});await f.audio.start();f.audio.configure({waveform:'receiver',sideband:.34,spread:.22,air:.045,drift:.22,bandwidth:.68});
  f.audio.noteOn('left',55,{pan:-.5,bandwidth:.3});f.audio.noteOn('right',62,{pan:.5,bandwidth:.8});
- const [a,b]=f.audio._voices;assert.ok(a.receiver&&b.receiver);assert.equal(a.modulator,null);assert.equal(a.nodes.length,17);
+ const [a,b]=f.audio._voices;assert.ok(a.receiver&&b.receiver);assert.equal(a.modulator,null);assert.equal(a.nodes.length,18);
  assert.equal(a.receiver.tones.length,3);assert.equal(a.receiver.sources.length,5);assert.ok(a.receiver.sources.every(s=>s.started===1));
  const noise=a.receiver.sources.at(-1);assert.strictEqual(noise.buffer,b.receiver.sources.at(-1).buffer);assert.equal(noise.buffer.length,96000);
  const samples=noise.buffer.getChannelData(0);assert.ok(samples.every(Number.isFinite));assert.ok(Math.abs(samples.reduce((s,v)=>s+v,0)/samples.length)<1e-7);
@@ -325,6 +366,62 @@ test('Receiver Hold, arp, scheduled onset and cancellation own every noise and t
  f.audio.setPerformance({hold:false});f.advance(.3);assert.equal(f.audio.sources.size,0);assert.equal(f.audio._voices.length,0);
  const voice=f.audio.pulse('future',67,{release:.1},f.now+.2,.1);assert.ok(voice.receiver.sources.every(s=>s.stopped===voice.stopAt));assert.equal(f.audio.snapshot().voices.length,0);
  f.advance(.24);assert.equal(f.audio.snapshot().voices[0].id,'future');f.advance(.25);assert.equal(f.audio._voices.length,0);assert.ok(voice.nodes.every(n=>n.disconnected));await f.audio.dispose();
+});
+
+test('a fast strum gates each crossing once and cancels pending starts even after pointerup',async()=>{
+ const {audio}=fixture();await audio.start();
+ audio.noteOn('a',62,{when:1.03,minGate:.09});
+ audio.noteOn('b',67,{when:5,minGate:.08});
+ audio.noteOff('a');audio.noteOff('b');
+ const [a,b]=audio._voices;
+ assert.equal(audio._voices.length,2);assert.equal(audio._completedTaps.size,0);
+ assert.equal(a.start,1.03);assert.equal(a.releaseAt,1.12);assert.equal(b.start,1.12);
+ assert.equal(audio.sources.size,0);assert.equal(audio.snapshot().voices.length,0);
+ audio.noteOff('b',{force:true});assert.ok(b.disposed);assert.equal(audio._voices.length,1);
+ await audio.dispose();
+});
+
+test('a strum honours Hold until release and leaves the Arp clock in charge',async()=>{
+ const f=fixture(),{audio}=f;await audio.start();
+ audio.setPerformance({hold:true});audio.noteOn('a',63,{when:1.05,minGate:.08});audio.noteOff('a');
+ f.advance(.15);assert.equal(audio._voices[0].releaseAt,null);assert.equal(audio.sources.get('a').physical,false);
+ audio.setPerformance({hold:false,arp:true});
+ audio.noteOn('b',64,{when:1.25,minGate:.4});
+ const voice=audio._voices.find(v=>v.id==='b');
+ assert.equal(voice.kind,'arp');assert.equal(voice.start,f.now+.005);
+ audio.noteOff('b',{force:true});assert.ok(voice.disposed);
+ await audio.dispose();
+});
+
+test('an instrument can supply its own wavetable coefficients on attack and updates',async()=>{
+ const {audio}=fixture();await audio.start();
+ const tableCoefficients=(p,w)=>({key:'test/'+p+'/'+w,real:new Float32Array(2),imag:new Float32Array([0,p])});
+ audio.noteOn('a',60,{waveform:'wavetable',tableCoefficients,tablePosition:.5});
+ const v=audio._voices[0];assert.equal(v.waveKey,'test/0.5/0');
+ audio.noteUpdate('a',61,{tablePosition:.75});assert.equal(v.carrier.periodicWave.imag[1],.75);
+ audio.noteOn('b',60,{waveform:'wavetable',tablePosition:.75});assert.notEqual(audio._voices[1].waveKey,v.waveKey);
+ await audio.dispose();
+});
+
+test('switching cancels unheard starts, fades a sounding contact, and clears delay before waking',async()=>{
+  const f=fixture(),{audio}=f;await audio.start();
+  audio.noteOn('held',57);f.advance(.2);
+  const [held]=audio._voices,old=audio._delay;
+  const queued=audio.pulse('late',60,{},f.now+.2);
+  const envelope=held.amp.gain.events.slice();
+  audio.panic({fade:true});
+  assert.ok(queued.disposed);assert.equal(audio.sources.size,0);
+  assert.deepEqual(audio.snapshot().voices,[]);assert.ok(!held.disposed);
+  assert.deepEqual(held.amp.gain.events,envelope);
+  assert.deepEqual(held.fade.gain.events.at(-1),{kind:'ramp',value:0,time:f.now+.008});
+  const priorDelay=old.delayTime.events.slice();
+  audio.configure({delayTime:.42},{replace:true});
+  assert.deepEqual(old.delayTime.events,priorDelay);
+  audio.noteOn('new',64);assert.ok(old.disconnected);assert.notEqual(old,audio._delay);
+  assert.equal(audio._delay.delayTime.value,.42);
+  f.advance(.012);assert.ok(held.disposed);assert.equal(audio._fading.size,0);
+  assert.equal(audio.snapshot().voices[0].id,'new');
+  await audio.dispose();
 });
 
 test('output trim level-matches an instrument ahead of the compressor and survives mute',async()=>{

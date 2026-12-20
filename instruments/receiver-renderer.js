@@ -1,10 +1,27 @@
 import {clamp,rgba,seeded,roundedRect} from './kit.js';
 
+// The analyser has fftSize / 2 bins, starting at DC. The wide log scale
+// covers eight octaves and is independent of the lower musical scale.
+export const spectrumFrequency=x=>50*2**(8*x);
+export function spectrumColumn(spectrum,sampleRate,x,step=0){
+  if(!spectrum?.length||!(sampleRate>0))return 0;
+  const bin=spectrumFrequency(x)*2*spectrum.length/sampleRate;
+  if(bin>=spectrum.length)return 0;
+  const lo=Math.floor(bin),fraction=bin-lo;
+  let value=spectrum[lo]*(1-fraction)+(spectrum[lo+1]??0)*fraction;
+  // At the high end each pixel spans multiple bins. Retain narrow peaks
+  // between pixel centres instead of skipping them during downsampling.
+  const half=2**(4*step),end=Math.min(spectrum.length-1,Math.floor(bin*half));
+  for(let i=Math.ceil(bin/half);i<=end;i++)value=Math.max(value,spectrum[i]);
+  return clamp(value);
+}
+
 // The glass and raster are rendered in CSS coordinates. Optical distortion is
 // confined to the glass, so a displayed target and its touch target stay aligned.
 export class ReceiverRenderer {
   constructor(){
     this.background=document.createElement('canvas');this.key='';
+    this.levels=new Float32Array(192);this.fallAt=-Infinity;
     this.noise=[];const random=seeded(1983);
     for(let f=0;f<6;f++){
       const canvas=document.createElement('canvas');canvas.width=canvas.height=128;
@@ -14,20 +31,27 @@ export class ReceiverRenderer {
     }
   }
   /** Scroll the spectral waterfall: one row of the measured output spectrum per tick, newest at the top. */
-  advanceWaterfall(spectrum,t,reduced){
-    const W=128,H=72;if(!this.fall){this.fall=document.createElement('canvas');this.fall.width=W;this.fall.height=H;this.fallContext=this.fall.getContext('2d');this.fallRow=this.fallContext.createImageData(W,1);this.fallAt=-1;this.fallSeed=seeded(907);}
-    if(t-this.fallAt<.07)return;this.fallAt=t;const g=this.fallContext,row=this.fallRow.data;
-    g.globalCompositeOperation='copy';g.drawImage(this.fall,0,1);g.globalCompositeOperation='source-over';
+  advanceWaterfall(spectrum,sampleRate,t,reduced){
+    if(t-this.fallAt<.06)return;
+    this.fallAt=t;
+    const W=this.levels.length,H=72,step=1/(W-1);
+    if(!this.fall){
+      this.fall=document.createElement('canvas');this.fall.width=W;this.fall.height=H;
+      this.fallContext=this.fall.getContext('2d');this.fallRow=this.fallContext.createImageData(W,1);
+    }
+    const g=this.fallContext,row=this.fallRow.data;
+    if(!reduced){
+      g.globalCompositeOperation='copy';g.globalAlpha=.964;g.drawImage(this.fall,0,1);
+      g.globalCompositeOperation='source-over';g.globalAlpha=1;
+    }
     for(let x=0;x<W;x++){
-      // Columns are logarithmic in frequency, matching the pitch axis of the field.
-      const hz=55*Math.pow(2,x/(W-1)*7.6),bin=Math.min((spectrum?.length||1)-1,hz/24000*(spectrum?.length||0)),lo=Math.floor(bin),value=spectrum?.length?(spectrum[lo]||0)*(1-(bin-lo))+(spectrum[Math.min(spectrum.length-1,lo+1)]||0)*(bin-lo):0;
-      // Atmospheric static keeps the band alive between signals.
-      const hiss=reduced?0:Math.pow(this.fallSeed(),22)*.35+.012*this.fallSeed(),level=clamp(Math.pow(clamp((value-.42)/.58),2.2)*.62+hiss),i=x*4;
+      const value=spectrumColumn(spectrum,sampleRate,x*step,step),level=clamp((value-.32)/.68)**2,i=x*4;
+      this.levels[x]=level;
       row[i]=150+105*level;row[i+1]=190+65*level;row[i+2]=186+60*level;row[i+3]=255*level;
     }
-    g.putImageData(this.fallRow,0,0);
+    if(!reduced)g.putImageData(this.fallRow,0,0);
   }
-  draw(c,l,v,t,reduced=false,spectrum=null){
+  draw(c,l,v,t,reduced=false){
     const f=l.frame,key=[l.w,l.h,v.screenColour,v.exposure,v.curvature,v.edgeShade].join(':');
     if(key!==this.key){
       this.key=key;const canvas=this.background;canvas.width=Math.ceil(l.w);canvas.height=Math.ceil(l.h);const b=canvas.getContext('2d');
@@ -48,14 +72,24 @@ export class ReceiverRenderer {
       b.restore();b.strokeStyle='rgba(132,160,171,.025)';b.lineWidth=.8;roundedRect(b,f.x+.8,f.y+.8,f.w-1.6,f.h-1.6,l.radius);b.stroke();
     }
     c.drawImage(this.background,0,0,l.w,l.h);c.save();roundedRect(c,f.x,f.y,f.w,f.h,l.radius);c.clip();
-    // Received energy drifts down the glass as soft phosphor, behind the tracking marks.
-    if((v.waterfall??.6)>0){this.advanceWaterfall(spectrum,t,reduced);const smoothing=c.imageSmoothingEnabled;c.imageSmoothingEnabled=true;c.globalCompositeOperation='screen';c.globalAlpha=clamp((v.waterfall??.6)*.85);c.drawImage(this.fall,f.x,f.y+f.h*.04,f.w,f.h*.92);c.globalAlpha=clamp((v.waterfall??.6)*.3);c.drawImage(this.fall,f.x-f.w*.01,f.y+f.h*.03,f.w*1.02,f.h*.96);c.globalAlpha=1;c.globalCompositeOperation='source-over';c.imageSmoothingEnabled=smoothing;}
+    if(v.waterfall>0&&this.fall){
+      const s=l.spectrum,dx=s.w/(this.levels.length-1);
+      c.save();c.globalCompositeOperation='screen';
+      if(!reduced){
+        c.imageSmoothingEnabled=true;c.globalAlpha=v.waterfall*.48;
+        c.drawImage(this.fall,s.x-dx/2,s.y+2,s.w+dx,l.field.h*.76);
+      }
+      // The bright leading edge is live even with waterfall motion disabled.
+      c.globalAlpha=v.waterfall;c.strokeStyle=v.phosphorColour;c.lineWidth=1.25;c.beginPath();
+      for(let i=0;i<this.levels.length;i++)c.lineTo(s.x+i*dx,s.y+2+this.levels[i]*(l.h<420?9:15));
+      c.stroke();c.restore();
+    }
     if(v.grain>0){const noise=this.noise[reduced?0:Math.floor(t*12)%this.noise.length];c.globalCompositeOperation='soft-light';c.globalAlpha=v.grain;c.save();c.imageSmoothingEnabled=false;c.scale(v.grainScale,v.grainScale);c.fillStyle=c.createPattern(noise,'repeat');c.fillRect(0,0,l.w/v.grainScale,l.h/v.grainScale);c.restore();c.globalAlpha=1;c.globalCompositeOperation='source-over';}
     if(v.scanlines>0){c.fillStyle=rgba('#020709',v.scanlines*.2);for(let y=f.y;y<f.y+f.h;y+=3){c.fillRect(f.x,y,f.w,.7);}}
     if(v.rasterDrift>0&&!reduced){const y=f.y+((t*.013)%1)*f.h,h=Math.max(20,f.h*.14),band=c.createLinearGradient(0,y-h,0,y+h);band.addColorStop(0,'rgba(150,172,178,0)');band.addColorStop(.5,`rgba(150,172,178,${v.rasterDrift*.018})`);band.addColorStop(1,'rgba(150,172,178,0)');c.fillStyle=band;c.fillRect(f.x,y-h,f.w,h*2);}
     c.restore();
   }
-  dispose(){this.background.width=this.background.height=1;for(const noise of this.noise)noise.width=noise.height=1;this.noise.length=0;}
+  dispose(){this.background.width=this.background.height=1;if(this.fall)this.fall.width=this.fall.height=1;for(const noise of this.noise)noise.width=noise.height=1;this.noise.length=0;}
 }
 
 // Compact raster lettering, independent of installed fonts. Non-ASCII musical
